@@ -1,8 +1,8 @@
 [book]
 authors = ["partrita"]
-language = "ko"
+language = "en"
 src = "docs"
-title = "imposter 매뉴얼"
+title = "imposter Documentation"
 
 [output.html]
 git-repository-url = "https://github.com/partrita/imposter-cli"

@@ -1,5 +1,9 @@
 # imposter
 
+[![Crates.io](https://img.shields.io/crates/v/imposter.svg)](https://crates.io/crates/imposter)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![GitHub Release](https://img.shields.io/github/v/release/partrita/imposter-cli)](https://github.com/partrita/imposter-cli/releases)
+
 **English** | [한국어](README_ko.md)
 
 > [!NOTE]
