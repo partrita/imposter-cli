@@ -14,7 +14,7 @@
 //! file that only names its skin and grow one override at a time.
 
 use crate::ansi::{self, SpinnerKind, Ui};
-use crate::content;
+use crate::content::AlertFixture;
 
 pub mod antigravity;
 pub mod classic;
@@ -135,6 +135,38 @@ impl Skin {
     }
 }
 
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum TurnPhase {
+    Idle,
+    Typing,
+    Thinking,
+    Tooling,
+}
+
+pub struct SessionState<'a> {
+    pub model: &'a str,
+    pub project: &'a str,
+    pub tokens: u32,
+    pub context_pct: u8,
+    pub elapsed_secs: u64,
+    pub phase: TurnPhase,
+    pub composer_text: &'a str,
+    pub spinner_line: &'a str,
+}
+
+#[derive(Copy, Clone)]
+pub struct SpinnerSpec {
+    pub frames: &'static [&'static str],
+    pub lead: &'static str,
+}
+
+pub const BRAILLE_FRAMES: &[&str] = &[
+    "\u{280b}", "\u{2819}", "\u{2839}", "\u{2838}", "\u{283c}", "\u{2834}", "\u{2826}", "\u{2827}",
+    "\u{2807}", "\u{280f}",
+];
+pub const OPENCODE_FRAMES: &[&str] = &["\u{25a3}", "\u{25a4}", "\u{25a5}", "\u{25a6}"];
+pub const AGY_FRAMES: &[&str] = &["\u{25cb}", "\u{25ce}", "\u{25cf}", "\u{25ce}"];
+
 /// The per-style layout hooks.
 ///
 /// The transcript engine owns pacing, content decks and the turn structure; a
@@ -144,22 +176,39 @@ impl Skin {
 pub trait Renderer: Sync {
     fn skin(&self) -> &'static Skin;
 
+    fn supports_dock(&self) -> bool {
+        true
+    }
+
     fn spinner_kind(&self) -> SpinnerKind {
         SpinnerKind::Claude
     }
 
+    fn spinner_spec(&self) -> SpinnerSpec {
+        SpinnerSpec {
+            frames: BRAILLE_FRAMES,
+            lead: "",
+        }
+    }
+
     /// Called once at session start before the main loop. Default calls `welcome`.
-    fn boot(&self, ui: &mut Ui, _cfg: &crate::config::Config, _rng: &mut crate::rng::Rng) {
-        self.welcome(ui);
+    fn boot(
+        &self,
+        ui: &mut Ui,
+        state: &SessionState,
+        _cfg: &crate::config::Config,
+        _rng: &mut crate::rng::Rng,
+    ) {
+        self.welcome(ui, state);
     }
 
-    fn welcome(&self, ui: &mut Ui) {
-        generic_welcome(ui, self.skin());
+    fn welcome(&self, ui: &mut Ui, state: &SessionState) {
+        generic_welcome(ui, self.skin(), state);
     }
 
-    fn prompt(&self, ui: &mut Ui, text: &str) {
+    fn prompt(&self, ui: &mut Ui, _state: &SessionState, text: &str) {
         let skin = self.skin();
-        let rule = "\u{2500}".repeat(ui.width);
+        let rule = "\u{2500}".repeat(ui.width.saturating_sub(1));
         ui.blank();
         ui.parts(&[(ansi::GRAY, &rule)]);
         let full = format!("{}{}", skin.prompt, text);
@@ -167,29 +216,52 @@ pub trait Renderer: Sync {
         for (i, line) in lines.iter().enumerate() {
             if i == 0 {
                 let (glyph, rest) = split_at_chars(line, skin.prompt.chars().count());
-                ui.write_styled(skin.accent, glyph);
-                ui.type_text(rest, 7);
+                if ui.dock_active() {
+                    ui.parts(&[(skin.accent, glyph), ("", rest)]);
+                } else {
+                    ui.write_styled(skin.accent, glyph);
+                    ui.type_text(rest, 22);
+                    ui.nl();
+                }
+            } else if ui.dock_active() {
+                ui.parts(&[("", "  "), ("", line)]);
             } else {
                 ui.write_raw("  ");
-                ui.type_text(line, 5);
+                ui.type_text(line, 14);
+                ui.nl();
             }
-            ui.nl();
         }
         ui.parts(&[(ansi::GRAY, &rule)]);
         ui.blank();
     }
 
-    fn assistant(&self, ui: &mut Ui, text: &str) {
+    fn intent(&self, ui: &mut Ui, text: &str) {
+        self.assistant_block(ui, text);
+    }
+
+    fn summary(&self, ui: &mut Ui, text: &str) {
+        self.assistant_block(ui, text);
+    }
+
+    fn assistant_block(&self, ui: &mut Ui, text: &str) {
         let skin = self.skin();
         let lines = ansi::wrap(text, ui.width.saturating_sub(4));
         for (i, line) in lines.iter().enumerate() {
             if i == 0 {
-                ui.write_styled(skin.accent, skin.bullet);
-                ui.write_raw(" ");
-                ui.type_text(line, 3);
-                ui.nl();
+                if ui.dock_active() {
+                    ui.parts(&[(skin.accent, skin.bullet), ("", " "), ("", line)]);
+                    ui.pause(140);
+                } else {
+                    ui.write_styled(skin.accent, skin.bullet);
+                    ui.write_raw(" ");
+                    ui.type_text(line, 14);
+                    ui.nl();
+                }
             } else {
                 ui.parts(&[(ansi::GRAY, "  "), ("", line)]);
+                if ui.dock_active() {
+                    ui.pause(90);
+                }
             }
         }
     }
@@ -198,34 +270,36 @@ pub trait Renderer: Sync {
     fn thought(&self, ui: &mut Ui, thought: &str) {
         let lines = ansi::wrap(thought, ui.width.saturating_sub(6));
         for (i, line) in lines.iter().enumerate() {
-            if i == 0 {
-                ui.write_styled(ansi::DIM, "  \u{23bf} ");
+            let lead = if i == 0 { "  \u{23bf} " } else { "    " };
+            if ui.dock_active() {
+                ui.parts(&[(ansi::DIM, lead), (ansi::DIM, line)]);
+                ui.pause(110);
             } else {
-                ui.write_raw("    ");
+                ui.write_styled(ansi::DIM, lead);
+                ui.type_text(line, 10);
+                ui.nl();
             }
-            ui.type_text(line, 2);
-            ui.nl();
         }
     }
 
-    fn search(&self, ui: &mut Ui, query: &str, found: &str) {
-        let args = format!("pattern: \"{query}\", path: \"src\"");
+    fn search(&self, ui: &mut Ui, root: &str, query: &str, found: &str) {
+        let args = format!("pattern: \"{query}\", path: \"{root}\"");
         let out = format!("{found} (ctrl+o to expand)");
         self.tool(ui, "Search", &args, &out);
     }
 
-    fn grep(&self, ui: &mut Ui, query: &str, found: &str) {
-        let args = format!("pattern: \"{query}\"");
+    fn grep(&self, ui: &mut Ui, root: &str, query: &str, found: &str) {
+        let args = format!("pattern: \"{query}\", path: \"{root}\"");
         let out = format!("Found {found} (ctrl+o to expand)");
         self.tool(ui, "Grep", &args, &out);
     }
 
-    fn read(&self, ui: &mut Ui, file: &str, _start: u64, len: u64) {
+    fn read(&self, ui: &mut Ui, _state: &SessionState, file: &str, _start: u64, len: u64) {
         let out = format!("Read {len} lines (ctrl+o to expand)");
         self.tool(ui, "Read", file, &out);
     }
 
-    fn update(&self, ui: &mut Ui, file: &str, adds: usize, rems: usize) {
+    fn update(&self, ui: &mut Ui, _state: &SessionState, file: &str, adds: usize, rems: usize) {
         self.tool(ui, "Update", file, "");
         let text = format!(
             "Updated {file} with {adds} {} and {rems} {}",
@@ -243,7 +317,7 @@ pub trait Renderer: Sync {
         self.tool(ui, "Bash", cmd, "");
         for (i, line) in out.iter().enumerate() {
             self.output(ui, i == 0, line, ansi::DIM);
-            ui.pause(24);
+            ui.pause(55);
         }
     }
 
@@ -278,7 +352,7 @@ pub trait Renderer: Sync {
         }
     }
 
-    fn edit(&self, ui: &mut Ui, file: &str, note: &str) {
+    fn edit(&self, ui: &mut Ui, _state: &SessionState, file: &str, note: &str) {
         self.tool(ui, "Edit", file, note);
     }
 
@@ -302,8 +376,8 @@ pub trait Renderer: Sync {
         }
     }
 
-    fn footer(&self, ui: &mut Ui, secs: u64, tokens: u32) {
-        let cost = tokens as f64 * 0.000009;
+    fn footer(&self, ui: &mut Ui, state: &SessionState) {
+        let cost = state.tokens as f64 * 0.000009;
         let skin = self.skin();
         ui.parts(&[
             (skin.accent, "\u{273b}"),
@@ -311,15 +385,15 @@ pub trait Renderer: Sync {
                 ansi::DIM,
                 &format!(
                     " Worked for {} \u{00b7} {} tokens \u{00b7} ${:.2}",
-                    human_secs(secs),
-                    ansi::tokens_label(tokens),
+                    human_secs(state.elapsed_secs),
+                    ansi::tokens_label(state.tokens),
                     cost
                 ),
             ),
         ]);
     }
 
-    /// Whether the engine should print a rotating hint after the footer.
+    /// Whether the engine should print a rotating hint after the footer when dock is inactive.
     fn hints(&self) -> bool {
         true
     }
@@ -337,7 +411,6 @@ pub trait Renderer: Sync {
     }
 
     /// Render a progress bar. `pct` is 0-100. `label` is optional text.
-    /// Default renders a simple `█/░` bar.
     fn progress_bar(&self, ui: &mut Ui, pct: u32, label: &str) {
         let width = 24;
         let filled = (width * pct as usize) / 100;
@@ -352,20 +425,57 @@ pub trait Renderer: Sync {
         ui.parts(&[(self.skin().accent, &bar)]);
     }
 
-    /// Render an alert (error/warning). Called when `cfg.alerts` is true and
-    /// the engine's random check passes. Default renders a clippy-style error.
-    fn alert(&self, ui: &mut Ui, _rng: &mut crate::rng::Rng) {
-        let cmd = "cargo clippy --all-targets -- -D warnings";
-        self.tool(ui, "Bash", cmd, "");
-        for (i, line) in content::LINT_ERROR.iter().enumerate() {
+    /// Render a domain-native linter/test failure and fix sequence (`--alerts`).
+    fn alert(&self, ui: &mut Ui, state: &SessionState, fixture: &AlertFixture) {
+        self.tool(ui, "Bash", fixture.cmd, "");
+        for (i, line) in fixture.error_lines.iter().enumerate() {
             self.output(ui, i == 0, line, ansi::RED);
-            ui.pause(20);
+            ui.pause(45);
         }
         ui.pause(420);
-        self.edit(ui, "src/api/handlers.rs", "Removed the duplicated branch");
-        self.patch(ui, content::LINT_FIX, 54);
+        self.edit(ui, state, fixture.file, fixture.edit_note);
+        self.patch(ui, fixture.fix_diff, fixture.fix_line);
         ui.blank();
-        self.tool(ui, "Bash", cmd, "0 warnings, 0 errors");
+        self.tool(ui, "Bash", fixture.cmd, fixture.ok_out);
+    }
+
+    /// Renders the pinned bottom composer + live status bar into `out`.
+    /// Default implements Claude Code's ruled composer + live status bar.
+    fn render_dock(&self, ui: &Ui, state: &SessionState, out: &mut Vec<String>) {
+        out.clear();
+        let skin = self.skin();
+        let w = ui.width.saturating_sub(1).max(20);
+        let mut buf = String::with_capacity(w + 32);
+
+        if !state.spinner_line.is_empty() {
+            ui.format_parts(&[(skin.accent, state.spinner_line)], &mut buf);
+            out.push(buf.clone());
+        }
+
+        let rule = "\u{2500}".repeat(w);
+        ui.format_parts(&[(ansi::GRAY, &rule)], &mut buf);
+        out.push(buf.clone());
+
+        let (composer_style, composer_body) = dock_composer_display(
+            state,
+            w.saturating_sub(3),
+            "Try \"refactor the retry loop\" or /help",
+        );
+        ui.format_parts(
+            &[(skin.accent, "\u{276f} "), (composer_style, &composer_body)],
+            &mut buf,
+        );
+        out.push(buf.clone());
+
+        ui.format_parts(&[(ansi::GRAY, &rule)], &mut buf);
+        out.push(buf.clone());
+
+        let status = format!(
+            "  {} \u{00b7} ~/code/{} (main) \u{00b7} {}% ctx \u{00b7} >> accept edits on (shift+tab)",
+            state.model, state.project, state.context_pct
+        );
+        ui.format_parts(&[(ansi::DIM, &status)], &mut buf);
+        out.push(buf);
     }
 }
 
@@ -406,8 +516,42 @@ pub(super) fn patch_indented(ui: &mut Ui, prefix: &str, diff: &[&str], start: u6
                 new += 1;
             }
         }
-        ui.pause(16);
+        ui.pause(35);
     }
+}
+
+pub(super) fn dock_composer_display(
+    state: &SessionState,
+    max_cols: usize,
+    placeholder: &str,
+) -> (&'static str, String) {
+    if !state.composer_text.is_empty() {
+        let chars: Vec<char> = state.composer_text.chars().collect();
+        let avail = max_cols.saturating_sub(1).max(4);
+        let start = chars.len().saturating_sub(avail);
+        let mut s: String = chars[start..].iter().collect();
+        s.push('\u{258e}');
+        ("", s)
+    } else {
+        let (shown, _) = split_at_chars(placeholder, max_cols);
+        (ansi::DIM, shown.to_string())
+    }
+}
+
+pub(super) fn dock_split_line(
+    ui: &Ui,
+    w: usize,
+    left_code: &'static str,
+    left: &str,
+    right_code: &'static str,
+    right: &str,
+    buf: &mut String,
+) {
+    let l_len = left.chars().count();
+    let r_len = right.chars().count();
+    let gap = w.saturating_sub(l_len + r_len).max(1);
+    let pad = " ".repeat(gap);
+    ui.format_parts(&[(left_code, left), ("", &pad), (right_code, right)], buf);
 }
 
 pub(crate) fn human_secs(secs: u64) -> String {
@@ -533,8 +677,8 @@ pub(super) fn split_at_chars(text: &str, at: usize) -> (&str, &str) {
     }
 }
 
-fn generic_welcome(ui: &mut Ui, skin: &Skin) {
-    let cwd = format!("~/code/{}", content::PROJECT);
+fn generic_welcome(ui: &mut Ui, skin: &Skin, state: &SessionState) {
+    let cwd = format!("~/code/{}", state.project);
     if skin.boxed {
         let w = ui.width.clamp(40, 74);
         box_top_titled(ui, w, skin.accent, "\u{273b} ", ansi::BOLD, skin.title);
@@ -593,7 +737,7 @@ fn generic_welcome(ui: &mut Ui, skin: &Skin) {
                 lw,
                 rw,
                 ansi::DIM,
-                skin.model,
+                state.model,
                 ansi::DIM,
                 "/resume for previous sessions",
             );
@@ -621,7 +765,7 @@ fn generic_welcome(ui: &mut Ui, skin: &Skin) {
                 w,
                 &[(skin.accent, "     \u{2598}\u{2598} \u{259d}\u{259d}")],
             );
-            box_row(ui, w, &[(ansi::DIM, "  "), (ansi::DIM, skin.model)]);
+            box_row(ui, w, &[(ansi::DIM, "  "), (ansi::DIM, state.model)]);
             box_row(ui, w, &[(ansi::DIM, "  "), (ansi::DIM, &cwd)]);
             box_row(ui, w, &[(ansi::DIM, "  "), (ansi::DIM, skin.hint)]);
         }
@@ -632,10 +776,51 @@ fn generic_welcome(ui: &mut Ui, skin: &Skin) {
             (skin.accent, skin.bullet),
             (ansi::BOLD, " "),
             (ansi::BOLD, skin.title),
-            (ansi::DIM, &format!(" \u{00b7} {}", skin.model)),
+            (ansi::DIM, &format!(" \u{00b7} {}", state.model)),
         ]);
         ui.parts(&[(ansi::DIM, "  cwd: "), ("", &cwd)]);
         ui.parts(&[(ansi::DIM, "  "), (ansi::DIM, skin.hint)]);
         ui.blank();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::Theme;
+
+    #[test]
+    fn all_five_ai_styles_dock_fits_width_40() {
+        let styles = [
+            Style::Claude,
+            Style::Codex,
+            Style::Opencode,
+            Style::Pi,
+            Style::Antigravity,
+        ];
+        let state = SessionState {
+            model: "gpt-5.4 medium",
+            project: "revenue-analytics-lake",
+            tokens: 4200,
+            context_pct: 24,
+            elapsed_secs: 12,
+            phase: TurnPhase::Thinking,
+            composer_text: "fix target leakage in churn feature pipeline",
+            spinner_line: "\u{280b} Working\u{2026} (2s \u{00b7} 4.2k tokens)",
+        };
+        for theme in [Theme::Dark, Theme::Light] {
+            let ui = Ui::new_capture(40, theme);
+            let mut out = Vec::new();
+            for style in styles {
+                let r = style.renderer();
+                assert!(r.supports_dock());
+                r.render_dock(&ui, &state, &mut out);
+                assert!(!out.is_empty(), "{style:?} dock empty");
+                for row in &out {
+                    let (_, cols) = ansi::truncate_display_width(row, 39);
+                    assert!(cols <= 39, "{style:?} dock row exceeded 39 cols: {cols}");
+                }
+            }
+        }
     }
 }

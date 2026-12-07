@@ -35,11 +35,16 @@ imposter --style opencode --light
 # 가짜 린트/컴파일 에러 자동 복구 시나리오 활성화
 imposter --alerts
 
-# 백엔드 또는 프론트엔드 개발자 페르소나 설정
-imposter --dev-type backend
-imposter --dev-type frontend
+# 10개 컴퓨터 과학 분야별 맞춤 출력 (프로젝트명, 파일, 프롬프트, diff, 실행 로그, 린트 알림 전체 반영)
+imposter --style codex --dev-type data-science
+imposter --style claude --dev-type frontend
+imposter --style opencode --dev-type machine-learning
 
-# 타이핑 딜레이를 끄고 초고속으로 출력 (GIF 녹화 또는 CI 검증용)
+# 숫자 기반 재생 속도 미세 조절 (0.2~5.0, 기본 1.0 = 실제 에이전트 리듬 ~2~3초 스피너; 기존 slow/normal/fast/turbo 별칭 호환)
+imposter --style codex --speed 0.7
+imposter --style claude --speed 1.5
+
+# 타이핑 딜레이를 끄고 0ms 초고속으로 출력 (GIF 녹화 또는 CI 검증용)
 imposter --fast --seed 42
 ```
 
@@ -51,7 +56,17 @@ imposter --fast --seed 42
 - 최소한의 의존성: `clap`, `serde`, `tokio`, `rand`, `regex` 등 무거운 크레이트를 배제하고 자체 파서 및 경량 PRNG를 사용합니다. TUI는 `features = ["tui"]`로 격리되어 있습니다.
 - `--no-default-features` 지원: TUI 기능마저 제외하면 바이너리 용량이 370 KB 수준으로 줄어들며, 최소한의 런타임 의존성(`ctrlc`)만 유지됩니다.
 - 스레드 및 비동기 런타임 배제: 메인 스레드 하나가 단일 루프 안에서 정밀한 타이밍으로 I/O와 휴식을 수행합니다.
-- 스트리밍 I/O 렌더러: 화면 전체를 다시 그리는 Alternate Screen(대체 화면)이나 Raw Mode를 사용하지 않고, 8 KB 내부 고정 버퍼와 재사용 줄 버퍼를 통해 매 줄마다 단 한 번의 커널 호출(`write_all`)로 부드럽게 출력합니다.
+- **Zero-Dependency Erasable Inline Dock**: Alternate Screen 없이 네이티브 터미널 스크롤백을 유지하면서 하단 입력창(가짜 프롬프트 타이핑·전송 연출 포함)과 라이브 상태줄을 고정합니다. `--no-default-features`에서도 동일하게 동작하며, 파이프/비-TTY/`--fast`/`NO_COLOR`/좁은 창에서는 자동으로 선형 스트리밍으로 전환됩니다.
+- **10개 컴퓨터 과학 분야 콘텐츠 엔진**: `backend`, `frontend`, `fullstack`, `data-science`, `devops`, `blockchain`, `machine-learning`, `systems`, `game-dev`, `security` 전체에 대해 분야별 프로젝트명, 파일 트리, 조합형 프롬프트/사고, 언어별 diff, 셸 명령어, 린트 알림을 분리했습니다. TUI 설정 화면(`imposter -i` / `imposter setup`)에서도 분야와 숫자 속도(`0.1x` 단위)를 직접 조절할 수 있습니다.
+- **로컬 CLI 기본 모델 자동 감지**: `--model`을 지정하지 않으면 `~/.codex/config.toml`, `~/.pi/agent/settings.json`, `~/.claude/settings.json`, `~/.gemini/settings.json`에서 현재 설정된 기본 모델명을 우선 불러오며, 없을 때는 최신 모델명(`Opus 5.5`, `gpt-6.1-sol`, `claude-sonnet-5-5`, `Gemini 4 Neon`)으로 폴백합니다.
+- 참고: 10개 분야 덱 확장과 지터 계산 수정으로 인해 동일한 `--seed`의 출력 시퀀스는 이전 버전과 달라질 수 있습니다.
+
+## 최근 변경사항 (v0.2.0)
+
+- 5개 AI CLI 스타일(`claude`, `codex`, `opencode`, `pi`, `antigravity`)에 Zero-Dependency Erasable Inline Dock 및 가짜 프롬프트 타이핑·전송 연출 추가
+- 10개 컴퓨터 과학 분야별 콘텐츠 팩(`src/content/`) 분리 및 TUI 설정(`imposter -i`)에 `Domain` 선택 추가
+- 숫자 기반 속도 배율(`0.2`~`5.0`, 기본 `1.0` = ~2~3초 스피너) 도입 및 기존 `slow`/`normal`/`fast`/`turbo` 별칭 호환
+- 로컬 CLI 설정 파일 기반 기본 모델 자동 감지 및 폴백 모델명 최신화
 - 16바이트 PRNG & 덱(Deck) 시스템: `/dev/urandom`이나 무거운 난수 라이브러리 없이 초고속 `xorshift64*` 알고리즘과 Fisher-Yates 셔플 덱으로 반복 없는 다채로운 대사를 구성합니다.
 
 ## 설치 가이드

@@ -9,7 +9,7 @@ pub static CLAUDE: Claude = Claude;
 pub static SKIN: Skin = Skin {
     id: "claude",
     title: "Claude Code v2.1.76",
-    model: "Opus 4.6 \u{00b7} Claude Max",
+    model: "Opus 5.5 \u{00b7} Claude Max",
     accent: "\x1b[38;2;215;119;87m",
     rgb: (215, 119, 87),
     rgb_light: (180, 76, 43),

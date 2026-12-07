@@ -160,46 +160,69 @@ impl Complexity {
     }
 }
 
-#[derive(Copy, Clone, Default, PartialEq, Eq, Debug)]
-pub enum Speed {
-    Slow,
-    #[default]
-    Normal,
-    Fast,
-    Turbo,
+/// Playback speed stored as tenths (e.g. `10` = `1.0x`, range `0.2x..=5.0x`).
+#[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub struct Speed(u8);
+
+impl Default for Speed {
+    fn default() -> Self {
+        Self(Self::DEFAULT_TENTHS)
+    }
 }
 
 impl Speed {
+    pub const MIN_TENTHS: u8 = 2;
+    pub const MAX_TENTHS: u8 = 50;
+    pub const DEFAULT_TENTHS: u8 = 10;
+
+    pub fn from_tenths(tenths: u8) -> Self {
+        Self(tenths.clamp(Self::MIN_TENTHS, Self::MAX_TENTHS))
+    }
+
     #[allow(dead_code)]
-    pub const ALL: [Speed; 4] = [Speed::Slow, Speed::Normal, Speed::Fast, Speed::Turbo];
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Speed::Slow => "slow",
-            Speed::Normal => "normal",
-            Speed::Fast => "fast",
-            Speed::Turbo => "turbo",
-        }
+    pub fn tenths(self) -> u8 {
+        self.0
     }
 
+    pub fn format(self) -> String {
+        format!("{}.{}", self.0 / 10, self.0 % 10)
+    }
+
+    #[allow(dead_code)]
+    pub fn step(self, delta_tenths: i8) -> Self {
+        let next = (self.0 as i16 + delta_tenths as i16)
+            .clamp(Self::MIN_TENTHS as i16, Self::MAX_TENTHS as i16) as u8;
+        Self(next)
+    }
+
+    /// Parses a numeric speed (`0.2..=5.0`, optional trailing `x`) or legacy alias
+    /// (`slow` = `0.5`, `normal` = `1.0`, `fast` = `2.0`, `turbo` = `4.0`).
+    /// Rejects non-finite or out-of-range numeric inputs with `None`.
     pub fn parse(input: &str) -> Option<Speed> {
-        match normalize(input).as_str() {
-            "slow" | "s" => Some(Speed::Slow),
-            "normal" | "norm" | "n" => Some(Speed::Normal),
-            "fast" | "f" => Some(Speed::Fast),
-            "turbo" | "t" => Some(Speed::Turbo),
-            _ => None,
+        let trimmed = input.trim();
+        match normalize(trimmed).as_str() {
+            "slow" | "s" => return Some(Self(5)),
+            "normal" | "norm" | "n" => return Some(Self(10)),
+            "fast" | "f" => return Some(Self(20)),
+            "turbo" | "t" => return Some(Self(40)),
+            _ => {}
         }
+        let num_str = trimmed
+            .strip_suffix('x')
+            .or_else(|| trimmed.strip_suffix('X'))
+            .unwrap_or(trimmed)
+            .trim();
+        let val = num_str.parse::<f32>().ok()?;
+        if !val.is_finite() || !(0.2..=5.0).contains(&val) {
+            return None;
+        }
+        let tenths = (val * 10.0).round() as u8;
+        Some(Self::from_tenths(tenths))
     }
 
-    /// Speed multiplier applied to base delays.
+    /// Delay multiplier applied to base delays (`1.0 / speed`).
     pub fn delay_factor(self) -> f32 {
-        match self {
-            Speed::Slow => 1.8,
-            Speed::Normal => 1.0,
-            Speed::Fast => 0.5,
-            Speed::Turbo => 0.2,
-        }
+        10.0 / self.0 as f32
     }
 }
 
@@ -210,4 +233,42 @@ fn normalize(input: &str) -> String {
         .chars()
         .filter(|c| *c != '-' && *c != '_' && *c != ' ')
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn speed_parse_numeric_and_aliases() {
+        assert_eq!(Speed::parse("0.2"), Some(Speed::from_tenths(2)));
+        assert_eq!(Speed::parse("1.0"), Some(Speed::default()));
+        assert_eq!(Speed::parse("1.5x"), Some(Speed::from_tenths(15)));
+        assert_eq!(Speed::parse("5.0X"), Some(Speed::from_tenths(50)));
+        assert_eq!(Speed::parse("slow"), Some(Speed::from_tenths(5)));
+        assert_eq!(Speed::parse("normal"), Some(Speed::from_tenths(10)));
+        assert_eq!(Speed::parse("fast"), Some(Speed::from_tenths(20)));
+        assert_eq!(Speed::parse("turbo"), Some(Speed::from_tenths(40)));
+    }
+
+    #[test]
+    fn speed_parse_rejects_out_of_range_and_non_finite() {
+        assert_eq!(Speed::parse("0.0"), None);
+        assert_eq!(Speed::parse("0.1"), None);
+        assert_eq!(Speed::parse("5.1"), None);
+        assert_eq!(Speed::parse("-1.0"), None);
+        assert_eq!(Speed::parse("NaN"), None);
+        assert_eq!(Speed::parse("inf"), None);
+        assert_eq!(Speed::parse("abc"), None);
+    }
+
+    #[test]
+    fn speed_step_format_and_delay_factor() {
+        assert_eq!(Speed::default().format(), "1.0");
+        assert_eq!(Speed::from_tenths(2).step(-1), Speed::from_tenths(2));
+        assert_eq!(Speed::from_tenths(50).step(5), Speed::from_tenths(50));
+        assert_eq!(Speed::default().step(3).format(), "1.3");
+        assert!(Speed::from_tenths(5).delay_factor() > Speed::default().delay_factor());
+        assert!(Speed::default().delay_factor() > Speed::from_tenths(20).delay_factor());
+    }
 }

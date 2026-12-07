@@ -2,7 +2,7 @@ use crate::types::Theme;
 use std::fmt::Write as _;
 use std::io::{self, BufWriter, IsTerminal, Stdout, Write};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const RESET: &str = "\x1b[0m";
 pub const BOLD: &str = "\x1b[1m";
@@ -101,11 +101,91 @@ pub fn enable_ansi() {
 #[inline]
 pub fn enable_ansi() {}
 
+/// Returns true only for a standalone Escape keypress (`[0x1b]`), ignoring
+/// multi-byte CSI/SS3 sequences (arrow keys, focus events, mouse reports).
+pub fn is_standalone_esc(bytes: &[u8]) -> bool {
+    bytes.len() == 1 && bytes[0] == 0x1b
+}
+
 #[cfg(unix)]
+mod resize {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    const SIGWINCH: i32 = 28;
+
+    #[link(name = "c")]
+    extern "C" {
+        fn signal(sig: i32, handler: extern "C" fn(i32)) -> usize;
+    }
+
+    static RESIZED: AtomicBool = AtomicBool::new(false);
+
+    extern "C" fn handle_sigwinch(_sig: i32) {
+        RESIZED.store(true, Ordering::Relaxed);
+    }
+
+    pub fn install() {
+        unsafe {
+            signal(SIGWINCH, handle_sigwinch);
+        }
+    }
+
+    pub fn take() -> bool {
+        RESIZED.swap(false, Ordering::Relaxed)
+    }
+}
+
+#[cfg(not(unix))]
+mod resize {
+    pub fn install() {}
+    pub fn take() -> bool {
+        false
+    }
+}
+
+#[cfg(any(
+    target_os = "macos",
+    all(
+        target_os = "linux",
+        any(
+            target_arch = "x86_64",
+            target_arch = "aarch64",
+            target_arch = "x86",
+            target_arch = "arm"
+        )
+    )
+))]
 mod raw_input {
+    use super::is_standalone_esc;
     use std::io::{self, IsTerminal};
     use std::sync::atomic::{AtomicBool, Ordering};
 
+    #[cfg(target_os = "macos")]
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Termios {
+        c_iflag: u64,
+        c_oflag: u64,
+        c_cflag: u64,
+        c_lflag: u64,
+        c_cc: [u8; 20],
+        c_ispeed: u64,
+        c_ospeed: u64,
+    }
+
+    #[cfg(target_os = "macos")]
+    const _: () = assert!(std::mem::size_of::<Termios>() == 72);
+
+    #[cfg(target_os = "macos")]
+    const ICANON: u64 = 0x100;
+    #[cfg(target_os = "macos")]
+    const ECHO: u64 = 0x8;
+    #[cfg(target_os = "macos")]
+    const VMIN: usize = 16;
+    #[cfg(target_os = "macos")]
+    const VTIME: usize = 17;
+
+    #[cfg(target_os = "linux")]
     #[repr(C)]
     #[derive(Clone, Copy)]
     struct Termios {
@@ -119,11 +199,19 @@ mod raw_input {
         c_ospeed: u32,
     }
 
-    const TCSANOW: i32 = 0;
+    #[cfg(target_os = "linux")]
+    const _: () = assert!(std::mem::size_of::<Termios>() == 60);
+
+    #[cfg(target_os = "linux")]
     const ICANON: u32 = 0o000002;
+    #[cfg(target_os = "linux")]
     const ECHO: u32 = 0o000010;
+    #[cfg(target_os = "linux")]
     const VMIN: usize = 6;
+    #[cfg(target_os = "linux")]
     const VTIME: usize = 5;
+
+    const TCSANOW: i32 = 0;
 
     #[link(name = "c")]
     extern "C" {
@@ -183,12 +271,43 @@ mod raw_input {
     }
 
     pub fn check_esc() -> bool {
+        if !HAS_ORIG.load(Ordering::Relaxed) {
+            return false;
+        }
         let mut buf = [0u8; 32];
         let n = unsafe { libc_read(0, buf.as_mut_ptr() as *mut std::ffi::c_void, buf.len()) };
         if n > 0 {
-            let slice = &buf[..n as usize];
-            return slice.contains(&0x1b);
+            return is_standalone_esc(&buf[..n as usize]);
         }
+        false
+    }
+}
+
+#[cfg(not(any(
+    windows,
+    target_os = "macos",
+    all(
+        target_os = "linux",
+        any(
+            target_arch = "x86_64",
+            target_arch = "aarch64",
+            target_arch = "x86",
+            target_arch = "arm"
+        )
+    )
+)))]
+mod raw_input {
+    pub struct RawModeGuard;
+
+    impl RawModeGuard {
+        pub fn new() -> Self {
+            Self
+        }
+    }
+
+    pub fn restore_terminal() {}
+
+    pub fn check_esc() -> bool {
         false
     }
 }
@@ -310,6 +429,19 @@ mod raw_input {
 
 pub use raw_input::{check_esc, restore_terminal, RawModeGuard};
 
+/// Restores terminal input mode; emits cursor/SGR reset only when `emit_ansi`
+/// is true and stdout is a TTY so piped output never receives ANSI escapes.
+pub fn cleanup_terminal(emit_ansi: bool) {
+    restore_terminal();
+    if emit_ansi && io::stdout().is_terminal() {
+        let mut stdout = io::stdout();
+        let _ = stdout.write_all(b"\x1b[?25h\x1b[0m\n");
+        let _ = stdout.flush();
+    }
+}
+
+const SYNC_BEGIN: &str = "\x1b[?2026h";
+const SYNC_END: &str = "\x1b[?2026l";
 const CLEAR_LINE: &str = "\r\x1b[2K";
 const SPINNER_BRAILLE: [&str; 10] = [
     "\u{280b}", "\u{2819}", "\u{2839}", "\u{2838}", "\u{283c}", "\u{2834}", "\u{2826}", "\u{2827}",
@@ -330,7 +462,7 @@ pub enum SpinnerKind {
 }
 
 #[cfg(unix)]
-fn detect_terminal_width() -> Option<usize> {
+fn detect_terminal_size() -> Option<(usize, usize)> {
     #[repr(C)]
     struct Winsize {
         ws_row: u16,
@@ -361,17 +493,16 @@ fn detect_terminal_width() -> Option<usize> {
         ws_ypixel: 0,
     };
 
-    // Try stdout (1), then stdin (0), then stderr (2)
     for fd in [1, 0, 2] {
-        if unsafe { ioctl(fd, TIOCGWINSZ, &mut ws) } == 0 && ws.ws_col > 0 {
-            return Some(ws.ws_col as usize);
+        if unsafe { ioctl(fd, TIOCGWINSZ, &mut ws) } == 0 && ws.ws_col > 0 && ws.ws_row > 0 {
+            return Some((ws.ws_col as usize, ws.ws_row as usize));
         }
     }
     None
 }
 
 #[cfg(windows)]
-fn detect_terminal_width() -> Option<usize> {
+fn detect_terminal_size() -> Option<(usize, usize)> {
     use std::ffi::c_void;
     use std::os::windows::io::AsRawHandle;
 
@@ -411,62 +542,250 @@ fn detect_terminal_width() -> Option<usize> {
     if unsafe { GetConsoleScreenBufferInfo(handle, info.as_mut_ptr()) } != 0 {
         let info = unsafe { info.assume_init() };
         let w = (info.window.right - info.window.left + 1).max(0) as usize;
-        if w > 0 {
-            return Some(w);
+        let h = (info.window.bottom - info.window.top + 1).max(0) as usize;
+        if w > 0 && h > 0 {
+            return Some((w, h));
         }
     }
     None
 }
 
 #[cfg(not(any(unix, windows)))]
-fn detect_terminal_width() -> Option<usize> {
+fn detect_terminal_size() -> Option<(usize, usize)> {
     None
 }
 
-pub fn current_terminal_width() -> usize {
-    if let Some(w) = detect_terminal_width() {
-        return w.clamp(20, 200);
+pub fn current_terminal_size() -> (usize, usize) {
+    if let Some((w, h)) = detect_terminal_size() {
+        return (w.clamp(20, 200), h.clamp(6, 200));
     }
-    std::env::var("COLUMNS")
+    let w = std::env::var("COLUMNS")
         .ok()
         .and_then(|v| v.trim().parse::<usize>().ok())
         .unwrap_or(80)
-        .clamp(20, 200)
+        .clamp(20, 200);
+    let h = std::env::var("LINES")
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .unwrap_or(24)
+        .clamp(6, 200);
+    (w, h)
 }
 
-/// Buffered ANSI writer.
-///
-/// Design constraints, in order: small binary, low RSS, no terminal state left
-/// behind. No alternate screen, no raw mode, no hidden cursor, no threads.
-/// Every line is assembled in one reusable `String` and written with a single
-/// `write_all`, and SGR codes are only emitted when the style actually changes.
+#[allow(dead_code)]
+pub fn current_terminal_width() -> usize {
+    current_terminal_size().0
+}
+
+/// Truncates an ANSI-styled string to at most `max_cols` visible columns,
+/// preserving CSI sequences and appending `RESET` if truncated after SGR.
+/// Returns `(truncated_string, visible_cols)`.
+pub fn truncate_display_width(s: &str, max_cols: usize) -> (String, usize) {
+    let mut out = String::with_capacity(s.len().min(max_cols + 32));
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    let mut cols = 0usize;
+    let mut saw_sgr = false;
+    let mut truncated = false;
+
+    while i < bytes.len() {
+        if bytes[i] == 0x1b && i + 1 < bytes.len() && bytes[i + 1] == b'[' {
+            let start = i;
+            i += 2;
+            while i < bytes.len() && !(0x40..=0x7e).contains(&bytes[i]) {
+                i += 1;
+            }
+            if i < bytes.len() {
+                i += 1;
+            }
+            out.push_str(&s[start..i]);
+            saw_sgr = true;
+            continue;
+        }
+        let ch = s[i..].chars().next().unwrap();
+        let ch_len = ch.len_utf8();
+        if cols + 1 > max_cols {
+            truncated = true;
+            break;
+        }
+        out.push(ch);
+        cols += 1;
+        i += ch_len;
+    }
+
+    if truncated && saw_sgr {
+        out.push_str(RESET);
+    }
+    (out, cols)
+}
+
+/// Emits the cursor-up + erase sequence for an `N`-row dock whose cursor rests
+/// on the bottom row without a trailing newline (`N - 1` up; no `CSI A` if 1).
+fn append_dock_erase(buf: &mut String, rows: usize) {
+    if rows == 0 {
+        return;
+    }
+    if rows > 1 {
+        let _ = write!(buf, "\x1b[{}A", rows - 1);
+    }
+    buf.push_str("\r\x1b[J");
+}
+
+/// Buffered ANSI writer with optional zero-dependency Erasable Inline Dock.
 pub struct Ui {
-    out: BufWriter<Stdout>,
+    out: Option<BufWriter<Stdout>>,
+    captured: Vec<String>,
     line: String,
+    batch: String,
     color: bool,
     pub width: usize,
+    pub height: usize,
     pub animate: bool,
     pub theme: Theme,
+    delay_factor: f32,
+    deadline: Option<Instant>,
+    dock_supported: bool,
+    dock_active: bool,
+    dock_height: usize,
+    dock_col_widths: Vec<usize>,
+    dock_lines: Vec<String>,
 }
 
 impl Ui {
-    pub fn new(color: bool, animate: bool, theme: Theme) -> Self {
-        let width = current_terminal_width();
+    pub fn new(
+        color: bool,
+        animate: bool,
+        theme: Theme,
+        delay_factor: f32,
+        deadline: Option<Instant>,
+    ) -> Self {
+        resize::install();
+        let (width, height) = current_terminal_size();
         Self {
-            out: BufWriter::with_capacity(8 * 1024, io::stdout()),
+            out: Some(BufWriter::with_capacity(8 * 1024, io::stdout())),
+            captured: Vec::new(),
             line: String::with_capacity(512),
+            batch: String::with_capacity(2048),
             color,
             width,
+            height,
             animate,
             theme,
+            delay_factor,
+            deadline,
+            dock_supported: false,
+            dock_active: false,
+            dock_height: 0,
+            dock_col_widths: Vec::new(),
+            dock_lines: Vec::new(),
         }
     }
 
-    /// Refresh the cached terminal width to adapt to dynamic window resizes.
+    /// In-memory capture mode for TUI preview rendering (no stdout writes, 0ms sleeps).
+    #[allow(dead_code)]
+    pub fn new_capture(width: usize, theme: Theme) -> Self {
+        Self {
+            out: None,
+            captured: Vec::with_capacity(32),
+            line: String::with_capacity(256),
+            batch: String::new(),
+            color: true,
+            width: width.clamp(20, 200),
+            height: 24,
+            animate: false,
+            theme,
+            delay_factor: 1.0,
+            deadline: None,
+            dock_supported: false,
+            dock_active: false,
+            dock_height: 0,
+            dock_col_widths: Vec::new(),
+            dock_lines: Vec::new(),
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn into_captured_lines(self) -> Vec<String> {
+        self.captured
+    }
+
+    #[allow(dead_code)]
+    pub fn dock_active(&self) -> bool {
+        self.dock_active
+    }
+
+    #[allow(dead_code)]
+    pub fn color_enabled(&self) -> bool {
+        self.color
+    }
+
+    pub fn deadline_expired(&self) -> bool {
+        match self.deadline {
+            Some(at) => Instant::now() >= at,
+            None => false,
+        }
+    }
+
+    /// Enables or disables the pinned Erasable Inline Dock based on style support,
+    /// animation/color flags, TTY output, and minimum dimensions (`40x12`).
+    #[allow(dead_code)]
+    pub fn enable_dock(&mut self, supported: bool) {
+        self.dock_supported = supported;
+        let should_enable = supported
+            && self.animate
+            && self.color
+            && self.out.is_some()
+            && self.width >= 40
+            && self.height >= 12;
+        if !should_enable && self.dock_active {
+            self.clear_dock();
+        }
+        self.dock_active = should_enable;
+    }
+
+    /// Refreshes cached `(width, height)`, erasing reflowed dock rows if resized.
+    pub fn refresh_size(&mut self) -> (usize, usize) {
+        if self.out.is_none() {
+            return (self.width, self.height);
+        }
+        let (new_w, new_h) = current_terminal_size();
+        if new_w != self.width || new_h != self.height {
+            if self.dock_active && self.dock_height > 0 {
+                let reflowed_rows: usize = self
+                    .dock_col_widths
+                    .iter()
+                    .map(|&cols| cols.max(1).div_ceil(new_w.max(1)))
+                    .sum();
+                let erase_rows = reflowed_rows.max(self.dock_height);
+                self.batch.clear();
+                self.batch.push_str(SYNC_BEGIN);
+                append_dock_erase(&mut self.batch, erase_rows);
+                self.batch.push_str(SYNC_END);
+                self.write_batch_flush();
+                self.dock_height = 0;
+                self.dock_col_widths.clear();
+            }
+            self.width = new_w;
+            self.height = new_h;
+            let still_ok = self.dock_supported
+                && self.animate
+                && self.color
+                && self.width >= 40
+                && self.height >= 12;
+            if !still_ok {
+                self.dock_active = false;
+                self.dock_lines.clear();
+            } else {
+                self.dock_active = true;
+            }
+        }
+        (self.width, self.height)
+    }
+
+    #[allow(dead_code)]
     #[inline]
     pub fn refresh_width(&mut self) -> usize {
-        self.width = current_terminal_width();
-        self.width
+        self.refresh_size().0
     }
 
     pub fn stdout_is_tty() -> bool {
@@ -478,6 +797,122 @@ impl Ui {
     #[inline]
     pub fn resolve_code(&self, code: &'static str) -> &'static str {
         map_theme_code(self.theme, code)
+    }
+
+    /// Formats styled parts into `out` using `self.color` and `self.theme`.
+    #[allow(dead_code)]
+    pub fn format_parts(&self, parts: &[(&'static str, &str)], out: &mut String) {
+        out.clear();
+        let mut current = "";
+        for &(raw_code, text) in parts {
+            let code = map_theme_code(self.theme, raw_code);
+            if self.color && code != current {
+                if !current.is_empty() {
+                    out.push_str(RESET);
+                }
+                if !code.is_empty() {
+                    out.push_str(code);
+                }
+                current = code;
+            }
+            out.push_str(text);
+        }
+        if self.color && !current.is_empty() {
+            out.push_str(RESET);
+        }
+    }
+
+    /// Repaints the pinned bottom dock in place using Synchronized Output.
+    #[allow(dead_code)]
+    pub fn set_dock(&mut self, lines: &[String]) {
+        if !self.dock_active {
+            return;
+        }
+        if resize::take() {
+            self.refresh_size();
+            if !self.dock_active {
+                return;
+            }
+        }
+        let max_cols = self.width.saturating_sub(1).max(1);
+        let mut clamped = Vec::with_capacity(lines.len());
+        let mut widths = Vec::with_capacity(lines.len());
+        for raw in lines {
+            let (s, w) = truncate_display_width(raw, max_cols);
+            clamped.push(s);
+            widths.push(w);
+        }
+
+        self.batch.clear();
+        self.batch.push_str(SYNC_BEGIN);
+        append_dock_erase(&mut self.batch, self.dock_height);
+        for (i, row) in clamped.iter().enumerate() {
+            if i > 0 {
+                self.batch.push('\n');
+            }
+            self.batch.push_str(row);
+        }
+        self.batch.push_str(SYNC_END);
+        self.write_batch_flush();
+
+        self.dock_height = clamped.len();
+        self.dock_col_widths = widths;
+        self.dock_lines = clamped;
+    }
+
+    /// Erases the pinned bottom dock if currently painted (idempotent).
+    #[allow(dead_code)]
+    pub fn clear_dock(&mut self) {
+        if self.dock_height > 0 {
+            self.batch.clear();
+            self.batch.push_str(SYNC_BEGIN);
+            append_dock_erase(&mut self.batch, self.dock_height);
+            self.batch.push_str(SYNC_END);
+            self.write_batch_flush();
+            self.dock_height = 0;
+            self.dock_col_widths.clear();
+            self.dock_lines.clear();
+        }
+    }
+
+    fn write_batch_flush(&mut self) {
+        if let Some(out) = self.out.as_mut() {
+            if out.write_all(self.batch.as_bytes()).is_err() || out.flush().is_err() {
+                cleanup_terminal(false);
+                std::process::exit(0);
+            }
+        }
+    }
+
+    fn emit_transcript_line(&mut self, content: &str) {
+        if self.out.is_none() {
+            self.captured.push(content.to_string());
+            return;
+        }
+        if self.dock_active && resize::take() {
+            self.refresh_size();
+        }
+        if self.dock_active {
+            self.batch.clear();
+            self.batch.push_str(SYNC_BEGIN);
+            append_dock_erase(&mut self.batch, self.dock_height);
+            self.batch.push_str(content);
+            self.batch.push('\n');
+            for (i, row) in self.dock_lines.iter().enumerate() {
+                if i > 0 {
+                    self.batch.push('\n');
+                }
+                self.batch.push_str(row);
+            }
+            self.batch.push_str(SYNC_END);
+            self.dock_height = self.dock_lines.len();
+            self.write_batch_flush();
+        } else if let Some(out) = self.out.as_mut() {
+            if out.write_all(content.as_bytes()).is_err() || out.write_all(b"\n").is_err() {
+                cleanup_terminal(false);
+                std::process::exit(0);
+            }
+        }
     }
 
     pub fn parts(&mut self, parts: &[(&'static str, &str)]) {
@@ -512,28 +947,37 @@ impl Ui {
         if color && !current.is_empty() {
             line.push_str(RESET);
         }
+
         if newline {
-            line.push('\n');
+            let owned = std::mem::take(&mut self.line);
+            self.emit_transcript_line(&owned);
+            self.line = owned;
+            return;
         }
 
-        if self.out.write_all(line.as_bytes()).is_err() {
-            // Reader went away (e.g. `imposter | head`). Exit instead of
-            // spinning forever against a closed pipe.
-            std::process::exit(0);
+        if let Some(out) = self.out.as_mut() {
+            if out.write_all(self.line.as_bytes()).is_err() {
+                cleanup_terminal(false);
+                std::process::exit(0);
+            }
         }
     }
 
     pub fn nl(&mut self) {
-        if self.out.write_all(b"\n").is_err() {
-            std::process::exit(0);
-        }
+        self.emit_transcript_line("");
     }
 
-    /// Raw write with no trailing newline and no styling. Used by the prompt
-    /// box, which has to type into the middle of a line.
+    /// Raw write with no trailing newline and no styling. Used only when dock is inactive.
     pub fn write_raw(&mut self, text: &str) {
-        if self.out.write_all(text.as_bytes()).is_err() {
-            std::process::exit(0);
+        if let Some(out) = self.out.as_mut() {
+            if out.write_all(text.as_bytes()).is_err() {
+                cleanup_terminal(false);
+                std::process::exit(0);
+            }
+        } else if let Some(last) = self.captured.last_mut() {
+            last.push_str(text);
+        } else {
+            self.captured.push(text.to_string());
         }
     }
 
@@ -548,10 +992,9 @@ impl Ui {
         }
     }
 
-    /// Typewriter effect: one flush per character. This is the only place that
-    /// pays a syscall per character, and only when animation is on.
+    /// Typewriter effect: one flush per character when animated and dock is inactive.
     pub fn type_text(&mut self, text: &str, per_char_ms: u64) {
-        if !self.animate || per_char_ms == 0 {
+        if !self.animate || per_char_ms == 0 || self.dock_active {
             if self.color && self.theme == Theme::Light {
                 self.write_styled("", text);
             } else {
@@ -559,19 +1002,21 @@ impl Ui {
             }
             return;
         }
+        let scaled_ms = ((per_char_ms as f32 * self.delay_factor).round() as u64).max(1);
         if self.color && self.theme == Theme::Light {
             self.write_raw(LIGHT_TEXT);
         }
         for ch in text.chars() {
+            if self.deadline_expired() {
+                break;
+            }
             let mut buf = [0u8; 4];
             self.write_raw(ch.encode_utf8(&mut buf));
-            if self.out.flush().is_err() {
-                std::process::exit(0);
-            }
+            self.flush();
             if check_esc() {
                 Self::exit_by_esc();
             }
-            thread::sleep(Duration::from_millis(per_char_ms));
+            self.sleep_raw_ms(scaled_ms);
         }
         if self.color && self.theme == Theme::Light {
             self.write_raw(RESET);
@@ -600,10 +1045,11 @@ impl Ui {
         pad: &str,
         per_char_ms: u64,
     ) {
-        if !self.animate || per_char_ms == 0 {
+        if !self.animate || per_char_ms == 0 || self.dock_active {
             self.parts(&[(lead_code, lead), (bg_code, text), (bg_code, pad)]);
             return;
         }
+        let scaled_ms = ((per_char_ms as f32 * self.delay_factor).round() as u64).max(1);
         let resolved_lead = self.resolve_code(lead_code);
         let resolved_bg = self.resolve_code(bg_code);
         if self.color && !resolved_lead.is_empty() {
@@ -619,15 +1065,16 @@ impl Ui {
             }
         }
         for ch in text.chars() {
+            if self.deadline_expired() {
+                break;
+            }
             let mut buf = [0u8; 4];
             self.write_raw(ch.encode_utf8(&mut buf));
-            if self.out.flush().is_err() {
-                std::process::exit(0);
-            }
+            self.flush();
             if check_esc() {
                 Self::exit_by_esc();
             }
-            thread::sleep(Duration::from_millis(per_char_ms));
+            self.sleep_raw_ms(scaled_ms);
         }
         self.write_raw(pad);
         if self.color && (!resolved_bg.is_empty() || !resolved_lead.is_empty()) {
@@ -641,42 +1088,51 @@ impl Ui {
     }
 
     pub fn flush(&mut self) {
-        if self.out.flush().is_err() {
-            std::process::exit(0);
+        if let Some(out) = self.out.as_mut() {
+            if out.flush().is_err() {
+                cleanup_terminal(false);
+                std::process::exit(0);
+            }
         }
     }
 
-    /// Frame pacing in one place. Without a TTY (or with `--fast`) everything
-    /// runs six times faster instead of sleeping for real seconds.
-    pub fn pause(&self, ms: u64) {
-        let ms = if self.animate { ms } else { ms / 6 };
-        if ms == 0 {
-            if check_esc() {
-                Self::exit_by_esc();
-            }
+    fn sleep_raw_ms(&self, ms: u64) {
+        if ms == 0 || !self.animate || self.deadline_expired() {
             return;
         }
-
-        let step_ms = 25u64;
+        let step_ms = 40u64;
         let mut elapsed = 0u64;
         while elapsed < ms {
             if check_esc() {
                 Self::exit_by_esc();
             }
+            if self.deadline_expired() {
+                return;
+            }
             let chunk = (ms - elapsed).min(step_ms);
             thread::sleep(Duration::from_millis(chunk));
             elapsed += chunk;
         }
+    }
+
+    /// Single-owner frame pacing: scales `base_ms` by `self.delay_factor`,
+    /// returns immediately (0ms) when `!self.animate` or `deadline` expired.
+    pub fn pause(&self, base_ms: u64) {
+        if !self.animate || base_ms == 0 || self.deadline_expired() {
+            if check_esc() {
+                Self::exit_by_esc();
+            }
+            return;
+        }
+        let scaled = ((base_ms as f32 * self.delay_factor).round() as u64).max(1);
+        self.sleep_raw_ms(scaled);
         if check_esc() {
             Self::exit_by_esc();
         }
     }
 
     pub fn exit_by_esc() -> ! {
-        restore_terminal();
-        let mut stdout = std::io::stdout();
-        let _ = std::io::Write::write_all(&mut stdout, b"\x1b[?25h\x1b[0m\n");
-        let _ = std::io::Write::flush(&mut stdout);
+        cleanup_terminal(true);
         std::process::exit(130);
     }
 
@@ -760,10 +1216,17 @@ impl Ui {
         };
         let reset = if self.color { RESET } else { "" };
         let step_ms = 80u64;
-        let ticks = ((secs * 1000.0) as u64 / step_ms).max(4);
+        let scaled_secs = secs * self.delay_factor;
+        let ticks = ((scaled_secs * 1000.0) as u64 / step_ms).max(4);
+        let Some(out) = self.out.as_mut() else {
+            return;
+        };
         let line = &mut self.line;
 
         for i in 0..ticks {
+            if self.deadline.is_some_and(|at| Instant::now() >= at) {
+                break;
+            }
             let secs = i * step_ms / 1000;
             let idx = i as usize;
             line.clear();
@@ -819,19 +1282,20 @@ impl Ui {
             }
             line.push_str(reset);
 
-            if self.out.write_all(line.as_bytes()).is_err() || self.out.flush().is_err() {
+            if out.write_all(line.as_bytes()).is_err() || out.flush().is_err() {
+                cleanup_terminal(false);
                 std::process::exit(0);
             }
             if check_esc() {
-                let _ = self.out.write_all(CLEAR_LINE.as_bytes());
-                let _ = self.out.flush();
+                let _ = out.write_all(CLEAR_LINE.as_bytes());
+                let _ = out.flush();
                 Self::exit_by_esc();
             }
             thread::sleep(Duration::from_millis(step_ms));
         }
 
-        let _ = self.out.write_all(CLEAR_LINE.as_bytes());
-        let _ = self.out.flush();
+        let _ = out.write_all(CLEAR_LINE.as_bytes());
+        let _ = out.flush();
     }
 }
 
@@ -922,5 +1386,48 @@ mod tests {
     fn token_labels_are_short() {
         assert_eq!(tokens_label(999), "999");
         assert_eq!(tokens_label(12_400), "12.4k");
+    }
+
+    #[test]
+    fn standalone_esc_ignores_csi_sequences() {
+        assert!(is_standalone_esc(&[0x1b]));
+        assert!(!is_standalone_esc(&[0x1b, b'[', b'A']));
+        assert!(!is_standalone_esc(b"a"));
+        assert!(!is_standalone_esc(&[]));
+    }
+
+    #[test]
+    fn truncate_display_width_preserves_ansi_and_resets() {
+        let styled = "\x1b[31mhello world\x1b[0m";
+        let (out, cols) = truncate_display_width(styled, 5);
+        assert_eq!(cols, 5);
+        assert_eq!(out, "\x1b[31mhello\x1b[0m");
+
+        let (full, full_cols) = truncate_display_width(styled, 20);
+        assert_eq!(full_cols, 11);
+        assert_eq!(full, styled);
+    }
+
+    #[test]
+    fn dock_erase_math_is_off_by_one_safe() {
+        let mut s = String::new();
+        append_dock_erase(&mut s, 0);
+        assert_eq!(s, "");
+        append_dock_erase(&mut s, 1);
+        assert_eq!(s, "\r\x1b[J");
+        s.clear();
+        append_dock_erase(&mut s, 4);
+        assert_eq!(s, "\x1b[3A\r\x1b[J");
+    }
+
+    #[test]
+    fn dock_gating_and_fast_pause_are_safe() {
+        let mut ui = Ui::new_capture(80, Theme::Dark);
+        ui.enable_dock(true);
+        assert!(!ui.dock_active());
+        // !animate pause returns immediately
+        let start = Instant::now();
+        ui.pause(5_000);
+        assert!(start.elapsed() < Duration::from_millis(50));
     }
 }

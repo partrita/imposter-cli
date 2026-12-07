@@ -31,7 +31,7 @@ impl Default for Args {
             complexity: Complexity::Medium,
             duration: 0,
             alerts: false,
-            speed: Speed::Normal,
+            speed: Speed::default(),
             model: None,
             interactive: false,
             r#continue: false,
@@ -98,7 +98,9 @@ pub fn parse() -> Args {
             "--speed" => {
                 let v = take(&mut it, inline, &key);
                 args.speed = Speed::parse(&v).unwrap_or_else(|| {
-                    fail(&format!("unknown speed `{v}` (slow, normal, fast, turbo)"))
+                    fail(&format!(
+                        "invalid speed `{v}` (expected 0.2-5.0, or slow/normal/fast/turbo)"
+                    ))
                 });
             }
             "-m" | "--model" => {
@@ -177,9 +179,9 @@ OPTIONS:
     -j, --jargon <LEVEL>          low medium high extreme
         --complexity <LEVEL>      low medium high extreme
     -c, --continue                Continue directly with previous settings without TUI
-        --speed <SPEED>           Playback speed: slow normal fast turbo [default: normal]
+        --speed <NUM>             Playback speed 0.2-5.0 (or slow/normal/fast/turbo) [default: 1.0]
     -m, --model <NAME>            Custom model name (e.g. claude-3-7-sonnet, gpt-4o)
-        --fast                    No animation (useful for demos, GIFs, CI)
+        --fast                    Zero-delay output, no animation (demos, GIFs, CI)
         --seed <N>                Deterministic output
         --save                    Save the current settings
     -i, --interactive             Open the setup TUI explicitly
@@ -220,9 +222,13 @@ mod tests {
 
     #[test]
     fn speed_parses_all_variants() {
-        assert_eq!(Speed::parse("slow"), Some(Speed::Slow));
-        assert_eq!(Speed::parse("normal"), Some(Speed::Normal));
-        assert_eq!(Speed::parse("fast"), Some(Speed::Fast));
-        assert_eq!(Speed::parse("turbo"), Some(Speed::Turbo));
+        assert_eq!(Speed::parse("slow"), Some(Speed::from_tenths(5)));
+        assert_eq!(Speed::parse("normal"), Some(Speed::default()));
+        assert_eq!(Speed::parse("fast"), Some(Speed::from_tenths(20)));
+        assert_eq!(Speed::parse("turbo"), Some(Speed::from_tenths(40)));
+        assert_eq!(Speed::parse("0.7"), Some(Speed::from_tenths(7)));
+        assert_eq!(Speed::parse("2.5x"), Some(Speed::from_tenths(25)));
+        assert_eq!(Speed::parse("0.1"), None);
+        assert_eq!(Speed::parse("5.1"), None);
     }
 }

@@ -4,7 +4,7 @@
 //! split-stream hex dump, firewall breach with progress bar, matrix waterfall,
 //! access granted box, packet sniff, brute force keys, satellite scramble.
 
-use super::{Renderer, Skin};
+use super::{Renderer, SessionState, Skin};
 use crate::ansi::{self, SpinnerKind, Ui};
 use crate::config::Config;
 use crate::rng::Rng;
@@ -80,17 +80,18 @@ impl Renderer for Hollywood {
         &SKIN
     }
 
+    fn supports_dock(&self) -> bool {
+        false
+    }
+
     fn spinner_kind(&self) -> SpinnerKind {
         SpinnerKind::Antigravity // closest: circle spinner
     }
 
-    fn boot(&self, ui: &mut Ui, cfg: &Config, rng: &mut Rng) {
-        let speed_factor = cfg.speed.delay_factor();
-
+    fn boot(&self, ui: &mut Ui, _state: &SessionState, cfg: &Config, rng: &mut Rng) {
         for line in ASCII_BANNER {
             ui.parts(&[(CYAN, line)]);
-            let p = ((10.0 * speed_factor) as u64).max(2);
-            ui.pause(p);
+            ui.pause(10);
         }
 
         let model = cfg.model.as_deref().unwrap_or("CYBER-CORE v9.4 neural");
@@ -108,8 +109,7 @@ impl Renderer for Hollywood {
             " :: INITIATING HIGH-FREQUENCY NEURAL OVERRIDE STREAM...",
         )]);
         ui.flush();
-        let p = ((180.0 * speed_factor) as u64).max(20);
-        ui.pause(p);
+        ui.pause(180);
     }
 
     fn progress_bar(&self, ui: &mut Ui, pct: u32, label: &str) {
@@ -129,23 +129,6 @@ impl Renderer for Hollywood {
         ui.flush();
     }
 
-    fn alert(&self, ui: &mut Ui, rng: &mut Rng) {
-        ui.parts(&[(
-            ansi::RED,
-            " [!] SATELLITE DEFENSE RADAR INTERCEPT DETECTED!",
-        )]);
-        for _ in 0..3 {
-            let freq = format!("{:.3} GHz", rng.range(14000, 18000) as f64 / 1000.0);
-            ui.parts(&[
-                (ansi::YELLOW, "     COUNTER-JAMMING FREQ: "),
-                (ansi::BOLD, &freq),
-                (CYAN, " [FREQUENCY HOPPING ENGAGED]"),
-            ]);
-            let p = ((12.0) as u64).max(2);
-            ui.pause(p);
-        }
-    }
-
     fn ended(&self, ui: &mut Ui) {
         ui.parts(&[(
             ansi::RED,
@@ -157,6 +140,21 @@ impl Renderer for Hollywood {
 // Phase rendering methods (called by the unified engine)
 
 impl Hollywood {
+    pub fn render_alert(&self, ui: &mut Ui, rng: &mut Rng) {
+        ui.parts(&[(
+            ansi::RED,
+            " [!] SATELLITE DEFENSE RADAR INTERCEPT DETECTED!",
+        )]);
+        for _ in 0..3 {
+            let freq = format!("{:.3} GHz", rng.range(14000, 18000) as f64 / 1000.0);
+            ui.parts(&[
+                (ansi::YELLOW, "     COUNTER-JAMMING FREQ: "),
+                (ansi::BOLD, &freq),
+                (CYAN, " [FREQUENCY HOPPING ENGAGED]"),
+            ]);
+            ui.pause(12);
+        }
+    }
     /// 2-column cyberpunk split stream: Left hex dump | Right breach logs
     pub fn render_split_stream(&self, ui: &mut Ui, rng: &mut Rng, speed_factor: f32) {
         let lines = rng.range(14, 24);

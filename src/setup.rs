@@ -54,8 +54,8 @@ pub fn run(args: &Args) -> Config {
     }
 
     let answer = ask(&format!(
-        "speed [slow/normal/fast/turbo] ({})",
-        cfg.speed.as_str()
+        "speed [0.2-5.0, 1.0 = normal] ({})",
+        cfg.speed.format()
     ));
     if let Some(speed) = crate::types::Speed::parse(&answer) {
         cfg.speed = speed;

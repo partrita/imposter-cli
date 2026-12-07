@@ -21,17 +21,15 @@ cargo build --release --no-default-features   # tiny, minimal-dependency core
 ## Architecture
 
 - `src/main.rs` — module wiring, style dispatch, first-run setup, deadline handling.
-- `src/transcript.rs` — transcript engine: pacing, turn plans, content decks.
-- `src/style/mod.rs` — `Style` enum, `Skin` data, the `Renderer` trait (with
-  generic defaults), `patch()`, and shared box helpers.
-- `src/style/<name>.rs` — one file per AI CLI: its `Skin` plus only the layout
-  hooks that differ from the default. `claude` is the reference (no overrides).
-- `src/classic.rs` — `classic` style: legacy system-log renderer.
-- `src/tui.rs` — ratatui setup wizard, gated behind the `tui` feature (on by default).
-- `src/content.rs`, `src/jargon.rs` — static copy pools, consumed via `Deck`.
+- `src/engine.rs` — canonical transcript engine, pacing, turn plans, content decks, and legacy `classic`/`hollywood` sessions.
+- `src/style/mod.rs` — `Style` enum, `Skin` data, `SessionState`, `TurnPhase`, the `Renderer` trait (with generic defaults and pinned dock hooks), `patch()`, and shared box/dock helpers.
+- `src/style/<name>.rs` — one file per AI CLI (`claude`, `codex`, `opencode`, `pi`, `antigravity`, `classic`, `hollywood`): its `Skin`, layout overrides, and pinned bottom dock. `claude` is the reference.
+- `src/tui.rs` — ratatui setup wizard (style, domain, model, numeric speed, theme, duration) and `Ui::new_capture` live preview, gated behind the `tui` feature (on by default).
+- `src/content/` — modular 10-domain content engine (`mod.rs`, `shared.rs`, and 10 per-domain `DomainPack` modules), consumed via `Deck`.
+- `src/jargon.rs` — commit/status jargon pools, consumed via `Deck`.
 - `src/rng.rs` — xorshift64* PRNG and shuffled `Deck` (no repeats per cycle).
-- `src/ansi.rs` — ANSI rendering, spinner, wrapping, Windows VT enablement.
-- `src/cli.rs`, `src/config.rs`, `src/setup.rs`, `src/types.rs` — arguments, config, prompts, enums.
+- `src/ansi.rs` — ANSI rendering, zero-dependency Erasable Inline Dock (native scrollback + Synchronized Output), single-owner speed scaling, OS-specific `Termios` FFI, `SIGWINCH` resize tracking, wrapping, and Windows VT enablement.
+- `src/cli.rs`, `src/config.rs`, `src/setup.rs`, `src/types.rs` — arguments, config, prompts, numeric `Speed(u8)` tenths, and enums.
 
 ## Conventions
 

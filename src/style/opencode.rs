@@ -18,8 +18,12 @@
 //!   composer panel, `ctrl+t variants  tab agents  ctrl+p commands`, and the
 //!   `footer.tsx` bar (`~/code/... (main)` + `• LSP  • MCP  1.2.14`).
 
-use super::{ended_note, human_secs, split_at_chars, Renderer, Skin};
+use super::{
+    dock_composer_display, dock_split_line, ended_note, human_secs, split_at_chars, Renderer,
+    SessionState, Skin, SpinnerSpec, OPENCODE_FRAMES,
+};
 use crate::ansi::{self, SpinnerKind, Ui};
+use crate::content::AlertFixture;
 
 pub struct Opencode;
 
@@ -60,13 +64,25 @@ impl Renderer for Opencode {
         SpinnerKind::Opencode
     }
 
-    fn welcome(&self, ui: &mut Ui) {
-        let w = ui.width;
-        let right = "39,413  20% ($0.29)";
-        let title = format!("# {}", crate::content::PROJECT);
+    fn spinner_spec(&self) -> SpinnerSpec {
+        SpinnerSpec {
+            frames: OPENCODE_FRAMES,
+            lead: "  ",
+        }
+    }
+
+    fn welcome(&self, ui: &mut Ui, state: &SessionState) {
+        let w = ui.width.saturating_sub(1);
+        let right = format!(
+            "{}  {}% (${:.2})",
+            ansi::tokens_label(state.tokens),
+            state.context_pct,
+            state.tokens as f64 * 0.000009
+        );
+        let title = format!("# {}", state.project);
         let avail = w.saturating_sub(6);
         let show_right = avail >= title.chars().count() + right.chars().count() + 2;
-        let right_shown = if show_right { right } else { "" };
+        let right_shown = if show_right { right.as_str() } else { "" };
         let text_used = title.chars().count() + right_shown.chars().count();
         let mid_pad = " ".repeat(avail.saturating_sub(text_used).max(1));
         let total_used = 4 + text_used + mid_pad.chars().count();
@@ -84,8 +100,8 @@ impl Renderer for Opencode {
         panel_blank(ui, ansi::OC_PANEL_BORDER);
     }
 
-    fn prompt(&self, ui: &mut Ui, text: &str) {
-        let w = ui.width;
+    fn prompt(&self, ui: &mut Ui, _state: &SessionState, text: &str) {
+        let w = ui.width.saturating_sub(1);
         let inner = w.saturating_sub(6);
         ui.blank();
         panel_blank(ui, ansi::OC_PANEL_ACCENT);
@@ -98,46 +114,51 @@ impl Renderer for Opencode {
                 ansi::OC_PANEL_BG,
                 &line,
                 &pad,
-                7,
+                22,
             );
         }
         panel_blank(ui, ansi::OC_PANEL_ACCENT);
         ui.blank();
     }
 
-    fn assistant(&self, ui: &mut Ui, text: &str) {
-        if is_reasoning_opener(text) {
-            let full = format!("Thinking: {text}");
-            for line in ansi::wrap(&full, ui.width.saturating_sub(6)) {
-                ui.parts(&[(ansi::GRAY, " \u{2503}  "), (ansi::DIM, &line)]);
-            }
-            ui.blank();
-        } else {
-            ui.blank();
-            for line in ansi::wrap(text, ui.width.saturating_sub(5)) {
+    fn intent(&self, ui: &mut Ui, text: &str) {
+        let full = format!("Thinking: {text}");
+        for line in ansi::wrap(&full, ui.width.saturating_sub(6)) {
+            ui.parts(&[(ansi::GRAY, " \u{2503}  "), (ansi::DIM, &line)]);
+        }
+        ui.blank();
+    }
+
+    fn summary(&self, ui: &mut Ui, text: &str) {
+        ui.blank();
+        for line in ansi::wrap(text, ui.width.saturating_sub(5)) {
+            if ui.dock_active() {
+                ui.parts(&[("", "   "), ("", &line)]);
+                ui.pause(110);
+            } else {
                 ui.write_raw("   ");
-                ui.type_text(&line, 3);
+                ui.type_text(&line, 14);
                 ui.nl();
             }
         }
     }
 
-    fn search(&self, ui: &mut Ui, query: &str, found: &str) {
-        let args = format!("\"src/**/*{query}*\"");
+    fn search(&self, ui: &mut Ui, root: &str, query: &str, found: &str) {
+        let args = format!("\"{root}/**/*{query}*\"");
         self.tool(ui, "Glob", &args, found);
     }
 
-    fn grep(&self, ui: &mut Ui, query: &str, found: &str) {
-        let args = format!("\"{query}\" in src");
+    fn grep(&self, ui: &mut Ui, root: &str, query: &str, found: &str) {
+        let args = format!("\"{query}\" in {root}");
         self.tool(ui, "Grep", &args, found);
     }
 
-    fn read(&self, ui: &mut Ui, file: &str, start: u64, len: u64) {
+    fn read(&self, ui: &mut Ui, _state: &SessionState, file: &str, start: u64, len: u64) {
         let args = format!("{file} [offset={start}, limit={len}]");
         self.tool(ui, "Read", &args, "");
     }
 
-    fn update(&self, ui: &mut Ui, file: &str, adds: usize, rems: usize) {
+    fn update(&self, ui: &mut Ui, _state: &SessionState, file: &str, adds: usize, rems: usize) {
         let skin = self.skin();
         ui.parts(&[
             (ansi::GRAY, "   "),
@@ -174,13 +195,13 @@ impl Renderer for Opencode {
                     new += 1;
                 }
             }
-            ui.pause(16);
+            ui.pause(35);
         }
         panel_blank(ui, ansi::OC_PANEL_BORDER);
         ui.blank();
     }
 
-    fn edit(&self, ui: &mut Ui, file: &str, note: &str) {
+    fn edit(&self, ui: &mut Ui, _state: &SessionState, file: &str, note: &str) {
         let skin = self.skin();
         let suffix = if note.is_empty() {
             String::new()
@@ -206,7 +227,7 @@ impl Renderer for Opencode {
         );
         for line in out {
             panel_line(ui, ansi::OC_PANEL_BORDER, ansi::OC_PANEL_DIM, line);
-            ui.pause(22);
+            ui.pause(55);
         }
         panel_blank(ui, ansi::OC_PANEL_BORDER);
         ui.blank();
@@ -253,25 +274,23 @@ impl Renderer for Opencode {
         panel_line(ui, ansi::OC_PANEL_BORDER, style, text);
     }
 
-    fn alert(&self, ui: &mut Ui, rng: &mut crate::rng::Rng) {
-        let cmd = "cargo clippy --all-targets -- -D warnings";
+    fn alert(&self, ui: &mut Ui, state: &SessionState, fixture: &AlertFixture) {
         panel_blank(ui, ansi::OC_PANEL_BORDER);
         panel_line(
             ui,
             ansi::OC_PANEL_BORDER,
             ansi::OC_PANEL_BOLD,
-            &format!("$ {cmd}"),
+            &format!("$ {}", fixture.cmd),
         );
-        for line in crate::content::LINT_ERROR {
+        for line in fixture.error_lines {
             panel_line(ui, ansi::OC_PANEL_BORDER, ansi::OC_PANEL_RED, line);
-            ui.pause(20);
+            ui.pause(45);
         }
         panel_blank(ui, ansi::OC_PANEL_BORDER);
         ui.pause(420);
-        self.edit(ui, "src/api/handlers.rs", "Removed the duplicated branch");
-        self.patch(ui, crate::content::LINT_FIX, 54);
-        self.bash(ui, cmd, &["0 warnings, 0 errors"]);
-        let _ = rng; // suppress unused warning for now
+        self.edit(ui, state, fixture.file, fixture.edit_note);
+        self.patch(ui, fixture.fix_diff, fixture.fix_line);
+        self.bash(ui, fixture.cmd, &[fixture.ok_out]);
     }
 
     fn todo(&self, ui: &mut Ui, items: &[&str]) {
@@ -295,66 +314,85 @@ impl Renderer for Opencode {
         ui.blank();
     }
 
-    fn footer(&self, ui: &mut Ui, secs: u64, tokens: u32) {
+    fn footer(&self, ui: &mut Ui, state: &SessionState) {
         let skin = self.skin();
-        let w = ui.width;
-        let cost = tokens as f64 * 0.000009;
-        let pct = (tokens / 1200).clamp(6, 78);
+        let w = ui.width.saturating_sub(1);
+        let cost = state.tokens as f64 * 0.000009;
 
-        // 1. Assistant turn completion badge (`▣ Build · qwen3.5-27b · 4.2s`)
         ui.parts(&[
             (ansi::GRAY, "   "),
             (skin.accent, "\u{25a3} Build"),
             (
                 ansi::DIM,
                 &format!(
-                    " \u{00b7} {} \u{00b7} {} ({} tokens \u{00b7} {pct}% \u{00b7} ${cost:.2})",
-                    skin.model,
-                    human_secs(secs),
-                    ansi::tokens_label(tokens)
+                    " \u{00b7} {} \u{00b7} {} ({} tokens \u{00b7} {}% \u{00b7} ${cost:.2})",
+                    state.model,
+                    human_secs(state.elapsed_secs),
+                    ansi::tokens_label(state.tokens),
+                    state.context_pct
                 ),
             ),
         ]);
-        ui.blank();
-
-        // 2. Keybind hint bar (`⬝⬝⬝⬝⬝⬝⬝⬝ esc interrupt   ctrl+t variants  tab agents  ctrl+p commands`)
-        let left_str =
-            " \u{2b1d}\u{2b1d}\u{2b1d}\u{2b1d}\u{2b1d}\u{2b1d}\u{2b1d}\u{2b1d} esc interrupt";
-        let l = left_str.chars().count();
-        let r = KEYBINDS.chars().count() + 1;
-        let show_keys = w >= l + r + 2;
-        let keys = if show_keys { KEYBINDS } else { "" };
-        let mid = w.saturating_sub(l + keys.chars().count() + 1).max(1);
-        ui.parts(&[
-            (ansi::GRAY, " "),
-            (
-                skin.accent,
-                "\u{2b1d}\u{2b1d}\u{2b1d}\u{2b1d}\u{2b1d}\u{2b1d}\u{2b1d}\u{2b1d}",
-            ),
-            (ansi::DIM, " esc interrupt"),
-            (ansi::GRAY, &" ".repeat(mid)),
-            (ansi::DIM, keys),
-        ]);
-
-        // 3. `routes/session/footer.tsx` bar (`~/code/... (main)` + `• LSP  • MCP  1.2.14`)
-        let cwd = format!(" ~/code/{} (main)", crate::content::PROJECT);
-        let right_status = "\u{2022} LSP  \u{2022} MCP  1.2.14";
-        let show_status = w >= cwd.chars().count() + right_status.chars().count() + 3;
-        if show_status {
-            let pad = w
-                .saturating_sub(cwd.chars().count() + right_status.chars().count() + 1)
-                .max(1);
+        if !ui.dock_active() {
+            ui.blank();
+            let left_str =
+                " \u{2b1d}\u{2b1d}\u{2b1d}\u{2b1d}\u{2b1d}\u{2b1d}\u{2b1d}\u{2b1d} esc interrupt";
+            let l = left_str.chars().count();
+            let r = KEYBINDS.chars().count() + 1;
+            let keys = if w >= l + r + 2 { KEYBINDS } else { "" };
+            let mid = w.saturating_sub(l + keys.chars().count() + 1).max(1);
             ui.parts(&[
-                (ansi::DIM, &cwd),
-                (ansi::GRAY, &" ".repeat(pad)),
-                (ansi::GREEN, "\u{2022}"),
-                (ansi::DIM, " LSP  "),
-                (ansi::GREEN, "\u{2022}"),
-                (ansi::DIM, " MCP  1.2.14"),
+                (ansi::GRAY, " "),
+                (
+                    skin.accent,
+                    "\u{2b1d}\u{2b1d}\u{2b1d}\u{2b1d}\u{2b1d}\u{2b1d}\u{2b1d}\u{2b1d}",
+                ),
+                (ansi::DIM, " esc interrupt"),
+                (ansi::GRAY, &" ".repeat(mid)),
+                (ansi::DIM, keys),
             ]);
-        } else {
+            let cwd = format!(" ~/code/{} (main)", state.project);
             ui.parts(&[(ansi::DIM, &cwd)]);
         }
+    }
+
+    fn render_dock(&self, ui: &Ui, state: &SessionState, out: &mut Vec<String>) {
+        out.clear();
+        let skin = self.skin();
+        let w = ui.width.saturating_sub(1).max(20);
+        let mut buf = String::with_capacity(w + 32);
+
+        let (c_style, c_body) =
+            dock_composer_display(state, w.saturating_sub(6), "Ask anything... \"fix tests\"");
+        let fg_code = if c_style.is_empty() {
+            ansi::OC_PANEL_BG
+        } else {
+            ansi::OC_PANEL_DIM
+        };
+        let used = 4 + c_body.chars().count();
+        let pad = " ".repeat(w.saturating_sub(used));
+        ui.format_parts(
+            &[
+                (ansi::OC_PANEL_ACCENT, " \u{2503}  "),
+                (fg_code, &c_body),
+                (ansi::OC_PANEL_BG, &pad),
+            ],
+            &mut buf,
+        );
+        out.push(buf.clone());
+
+        if !state.spinner_line.is_empty() {
+            ui.format_parts(&[(skin.accent, state.spinner_line)], &mut buf);
+        } else {
+            let left = format!("  Build \u{00b7} {}", state.model);
+            dock_split_line(ui, w, ansi::DIM, &left, ansi::DIM, KEYBINDS, &mut buf);
+        }
+        out.push(buf.clone());
+
+        let cwd = format!(" ~/code/{} (main)", state.project);
+        let right = "\u{2022} LSP  \u{2022} MCP  1.2.14";
+        dock_split_line(ui, w, ansi::DIM, &cwd, ansi::DIM, right, &mut buf);
+        out.push(buf);
     }
 
     fn hints(&self) -> bool {
@@ -367,12 +405,13 @@ impl Renderer for Opencode {
 }
 
 fn panel_blank(ui: &mut Ui, border_code: &'static str) {
-    let pad = " ".repeat(ui.width.saturating_sub(4));
+    let w = ui.width.saturating_sub(1);
+    let pad = " ".repeat(w.saturating_sub(4));
     ui.parts(&[(border_code, " \u{2503}  "), (ansi::OC_PANEL_BG, &pad)]);
 }
 
 fn panel_line(ui: &mut Ui, border_code: &'static str, fg_bg: &'static str, text: &str) {
-    let w = ui.width;
+    let w = ui.width.saturating_sub(1);
     let avail = w.saturating_sub(5);
     let (shown, _) = split_at_chars(text, avail);
     let used = 4 + shown.chars().count();
@@ -382,8 +421,4 @@ fn panel_line(ui: &mut Ui, border_code: &'static str, fg_bg: &'static str, text:
         (fg_bg, shown),
         (ansi::OC_PANEL_BG, &pad),
     ]);
-}
-
-fn is_reasoning_opener(text: &str) -> bool {
-    crate::content::INTENTS.contains(&text)
 }

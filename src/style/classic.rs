@@ -4,10 +4,9 @@
 //! analyze/metrics/network/system/processing phases, alerts, task events
 //! with progress bars (compile, stream, spinner, pipeline).
 
-use super::{Renderer, Skin};
+use super::{Renderer, SessionState, Skin};
 use crate::ansi::{self, SpinnerKind, Ui};
 use crate::config::Config;
-use crate::content;
 use crate::rng::{Deck, Rng};
 
 pub const SERVICES: &[&str] = &[
@@ -49,13 +48,15 @@ impl Renderer for Classic {
         &SKIN
     }
 
+    fn supports_dock(&self) -> bool {
+        false
+    }
+
     fn spinner_kind(&self) -> SpinnerKind {
         SpinnerKind::Claude
     }
 
-    fn boot(&self, ui: &mut Ui, cfg: &Config, _rng: &mut Rng) {
-        let _speed_factor = cfg.speed.delay_factor();
-
+    fn boot(&self, ui: &mut Ui, state: &SessionState, cfg: &Config, _rng: &mut Rng) {
         ui.blank();
         ui.parts(&[
             (ansi::ACCENT, "imposter"),
@@ -64,7 +65,7 @@ impl Renderer for Classic {
                 &format!(" {} \u{00b7} classic", env!("CARGO_PKG_VERSION")),
             ),
         ]);
-        ui.parts(&[(ansi::DIM, "project   "), ("", content::PROJECT)]);
+        ui.parts(&[(ansi::DIM, "project   "), ("", state.project)]);
         ui.parts(&[(ansi::DIM, "env       "), ("", cfg.dev_type.as_str())]);
         ui.blank();
 
@@ -125,7 +126,17 @@ impl Renderer for Classic {
         ui.flush();
     }
 
-    fn alert(&self, ui: &mut Ui, rng: &mut Rng) {
+    fn ended(&self, ui: &mut Ui) {
+        ui.parts(&[(ansi::DIM, "session terminated.")]);
+    }
+
+    fn hints(&self) -> bool {
+        false
+    }
+}
+
+impl Classic {
+    pub fn render_alert(&self, ui: &mut Ui, rng: &mut Rng) {
         let severity = if rng.chance(1, 4) {
             "CRITICAL"
         } else {
@@ -143,17 +154,6 @@ impl Renderer for Classic {
             ("", "auto-remediation: scaled pool 20 -> 32"),
         ]);
     }
-
-    fn ended(&self, ui: &mut Ui) {
-        ui.parts(&[(ansi::DIM, "session terminated.")]);
-    }
-
-    fn hints(&self) -> bool {
-        false
-    }
-}
-
-impl Classic {
     fn boot_label(pct: u32) -> &'static str {
         match pct {
             0..=24 => "resolving modules",

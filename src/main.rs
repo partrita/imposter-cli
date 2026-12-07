@@ -42,11 +42,7 @@ fn no_args() -> bool {
 
 fn main() {
     let _ = ctrlc::set_handler(|| {
-        ansi::restore_terminal();
-        // Restore cursor, reset ANSI attributes and clean exit immediately
-        let mut stdout = std::io::stdout();
-        let _ = std::io::Write::write_all(&mut stdout, b"\x1b[?25h\x1b[0m\n");
-        let _ = std::io::Write::flush(&mut stdout);
+        ansi::cleanup_terminal(true);
         std::process::exit(130);
     });
 
@@ -81,15 +77,21 @@ fn main() {
     if color {
         ansi::enable_ansi();
     }
-    let animate = color && !args.fast;
-    let mut ui = Ui::new(color, animate, cfg.theme);
-    let mut rng = rng::Rng::new(args.seed);
-
     let deadline = if cfg.duration > 0 {
         Some(Instant::now() + Duration::from_secs(cfg.duration * 60))
     } else {
         None
     };
+
+    let animate = color && !args.fast;
+    let mut ui = Ui::new(
+        color,
+        animate,
+        cfg.theme,
+        cfg.speed.delay_factor(),
+        deadline,
+    );
+    let mut rng = rng::Rng::new(args.seed);
 
     let _raw_guard = ansi::RawModeGuard::new();
 

@@ -1,8 +1,7 @@
 use crate::config::Config;
 use crate::content;
-use crate::jargon;
 use crate::style::Style;
-use crate::types::{Complexity, Theme};
+use crate::types::Theme;
 use crossterm::event::{
     self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEventKind, KeyModifiers,
     MouseButton, MouseEventKind,
@@ -30,6 +29,7 @@ enum Tab {
 #[derive(Copy, Clone, PartialEq, Eq)]
 enum SettingsField {
     Style,
+    Domain,
     Model,
     Speed,
     Theme,
@@ -37,8 +37,9 @@ enum SettingsField {
     Save,
 }
 
-const SETTINGS_FIELDS: [SettingsField; 6] = [
+const SETTINGS_FIELDS: [SettingsField; 7] = [
     SettingsField::Style,
+    SettingsField::Domain,
     SettingsField::Model,
     SettingsField::Speed,
     SettingsField::Theme,
@@ -50,6 +51,7 @@ impl SettingsField {
     fn label(self) -> &'static str {
         match self {
             SettingsField::Style => "Style",
+            SettingsField::Domain => "Domain",
             SettingsField::Model => "Model",
             SettingsField::Speed => "Speed",
             SettingsField::Theme => "Theme",
@@ -77,7 +79,9 @@ struct Palette {
     muted: Color,
     dim: Color,
     border: Color,
+    #[allow(dead_code)]
     green: Color,
+    #[allow(dead_code)]
     red: Color,
     accent: Color,
     badge_fg: Color,
@@ -218,17 +222,37 @@ impl App {
                         self.settings_field = (self.settings_field + 1) % SETTINGS_FIELDS.len();
                     }
                     KeyCode::Left | KeyCode::Char('h') => {
+                        let step = if mods.contains(KeyModifiers::SHIFT) {
+                            -5
+                        } else {
+                            -1
+                        };
                         if SETTINGS_FIELDS[self.settings_field] != SettingsField::Save {
-                            self.cycle(-1);
+                            self.cycle(step);
                         } else {
                             self.active_tab = Tab::Main;
                         }
                     }
                     KeyCode::Right | KeyCode::Char('l') => {
+                        let step = if mods.contains(KeyModifiers::SHIFT) {
+                            5
+                        } else {
+                            1
+                        };
                         if SETTINGS_FIELDS[self.settings_field] != SettingsField::Save {
-                            self.cycle(1);
+                            self.cycle(step);
                         } else {
                             self.active_tab = Tab::About;
+                        }
+                    }
+                    KeyCode::PageDown => {
+                        if SETTINGS_FIELDS[self.settings_field] == SettingsField::Speed {
+                            self.cycle(-5);
+                        }
+                    }
+                    KeyCode::PageUp => {
+                        if SETTINGS_FIELDS[self.settings_field] == SettingsField::Speed {
+                            self.cycle(5);
                         }
                     }
                     KeyCode::Char(' ') => {
@@ -287,10 +311,10 @@ impl App {
                 }
             }
             Tab::Settings => {
-                // Settings items in row 4..=9
-                if (4..=8).contains(&row) {
+                // Settings items in row 4..=9 (6 fields before Save)
+                if (4..=9).contains(&row) {
                     let clicked = (row - 4) as usize;
-                    if clicked < 5 {
+                    if clicked < 6 {
                         if self.settings_field == clicked {
                             if SETTINGS_FIELDS[self.settings_field].editable() {
                                 if SETTINGS_FIELDS[self.settings_field] == SettingsField::Duration {
@@ -306,7 +330,7 @@ impl App {
                             self.settings_field = clicked;
                         }
                     }
-                } else if (12..=15).contains(&row) {
+                } else if (13..=17).contains(&row) {
                     self.settings_field = SETTINGS_FIELDS
                         .iter()
                         .position(|f| *f == SettingsField::Save)
@@ -320,16 +344,28 @@ impl App {
 
     fn cycle(&mut self, dir: i32) {
         match SETTINGS_FIELDS[self.settings_field] {
-            SettingsField::Style => self.cfg.style = cycle(&Style::ALL, self.cfg.style, dir),
+            SettingsField::Style => {
+                self.cfg.style = cycle(&Style::ALL, self.cfg.style, dir.signum())
+            }
+            SettingsField::Domain => {
+                self.cfg.dev_type = cycle(
+                    &crate::types::DevelopmentType::ALL,
+                    self.cfg.dev_type,
+                    dir.signum(),
+                )
+            }
             SettingsField::Model => {
                 if self.cfg.model.is_some() {
                     self.cfg.model = None;
                 }
             }
             SettingsField::Speed => {
-                self.cfg.speed = cycle(&crate::types::Speed::ALL, self.cfg.speed, dir)
+                let delta = dir.clamp(-5, 5) as i8;
+                self.cfg.speed = self.cfg.speed.step(delta);
             }
-            SettingsField::Theme => self.cfg.theme = cycle(&Theme::ALL, self.cfg.theme, dir),
+            SettingsField::Theme => {
+                self.cfg.theme = cycle(&Theme::ALL, self.cfg.theme, dir.signum())
+            }
             SettingsField::Duration => {
                 let step = 5i64;
                 let next = self.cfg.duration as i64 + if dir > 0 { step } else { -step };
@@ -669,7 +705,7 @@ impl App {
             // Narrow responsive layout: single vertical column
             let rows = Layout::default()
                 .direction(Direction::Vertical)
-                .constraints([Constraint::Length(10), Constraint::Length(5)])
+                .constraints([Constraint::Length(12), Constraint::Length(5)])
                 .split(area);
 
             self.draw_settings_form(f, rows[0], pal);
@@ -683,7 +719,7 @@ impl App {
 
             let left_rows = Layout::default()
                 .direction(Direction::Vertical)
-                .constraints([Constraint::Min(11), Constraint::Length(5)])
+                .constraints([Constraint::Min(13), Constraint::Length(5)])
                 .split(cols[0]);
 
             self.draw_settings_form(f, left_rows[0], pal);
@@ -820,6 +856,22 @@ impl App {
                     Span::styled(format!("({idx}/{})", Style::ALL.len()), dim),
                 ]
             }
+            SettingsField::Domain => {
+                let idx = crate::types::DevelopmentType::ALL
+                    .iter()
+                    .position(|d| *d == self.cfg.dev_type)
+                    .unwrap_or(0)
+                    + 1;
+                vec![
+                    Span::styled("\u{2039} ", arrow_style),
+                    Span::styled(format!("{:<16}", self.cfg.dev_type.as_str()), val_style),
+                    Span::styled("\u{203a} ", arrow_style),
+                    Span::styled(
+                        format!("({idx}/{})", crate::types::DevelopmentType::ALL.len()),
+                        dim,
+                    ),
+                ]
+            }
             SettingsField::Model => {
                 if self.editing && selected {
                     return vec![
@@ -842,16 +894,14 @@ impl App {
                 ]
             }
             SettingsField::Speed => {
-                let idx = crate::types::Speed::ALL
-                    .iter()
-                    .position(|s| *s == self.cfg.speed)
-                    .unwrap_or(0)
-                    + 1;
                 vec![
                     Span::styled("\u{2039} ", arrow_style),
-                    Span::styled(format!("{:<12}", self.cfg.speed.as_str()), val_style),
+                    Span::styled(
+                        format!("{:<8}", format!("{}x", self.cfg.speed.format())),
+                        val_style,
+                    ),
                     Span::styled("\u{203a} ", arrow_style),
-                    Span::styled(format!("({idx}/{})", crate::types::Speed::ALL.len()), dim),
+                    Span::styled("(0.2x-5.0x)", dim),
                 ]
             }
             SettingsField::Theme => {
@@ -916,6 +966,11 @@ impl App {
                 };
                 ("Active CLI Persona", desc.to_string())
             }
+            SettingsField::Domain => (
+                "Computer Science Domain",
+                "Selects domain-specific project, files, prompts, diffs, shell runs, and alerts across 10 domains."
+                    .to_string(),
+            ),
             SettingsField::Model => (
                 "AI Model Designation",
                 "Custom model name (e.g. claude-3-7-sonnet, gpt-4o, gemini-2.5-pro). Leave empty for style default."
@@ -923,7 +978,7 @@ impl App {
             ),
             SettingsField::Speed => (
                 "Transcript Playback Speed",
-                "Slow (0.5x), Normal (1.0x), Fast (2.0x), Turbo (5.0x) with natural jitter variations."
+                "Fine-grained multiplier 0.2x-5.0x (1.0x = ~2-3s thinking spinner). Left/Right \u{00b1}0.1x, Shift+Arrow/PgUp/PgDn \u{00b1}0.5x."
                     .to_string(),
             ),
             SettingsField::Theme => (
@@ -943,431 +998,70 @@ impl App {
     }
 
     fn draw_preview(&self, f: &mut Frame, area: Rect, pal: &Palette) {
-        let fg = TuiStyle::default().fg(pal.fg);
-        let dim = TuiStyle::default().fg(pal.dim);
-        let green = TuiStyle::default().fg(pal.green);
-        let red = TuiStyle::default().fg(pal.red);
-        let bold = TuiStyle::default().fg(pal.fg).add_modifier(Modifier::BOLD);
-        let acc = TuiStyle::default().fg(pal.accent);
-        let acc_bold = TuiStyle::default()
-            .fg(pal.accent)
-            .add_modifier(Modifier::BOLD);
-
-        let file = content::files(self.cfg.dev_type)[0];
-        let prompt = content::PROMPTS[0];
-
+        let inner_w = area.width.saturating_sub(2).max(24) as usize;
+        let pack = content::domain(self.cfg.dev_type);
+        let renderer = self.cfg.style.renderer();
+        let detected_model = if self.cfg.model.is_none() {
+            Config::detect_default_model(self.cfg.style)
+        } else {
+            None
+        };
         let effective_model = self
             .cfg
             .model
             .as_deref()
-            .unwrap_or(self.cfg.style.skin().model);
+            .or(detected_model.as_deref())
+            .unwrap_or(renderer.skin().model);
 
-        let mut lines: Vec<Line> = match self.cfg.style {
-            Style::Classic => vec![
-                Line::from(vec![
-                    Span::styled(" \u{25b8} ", acc),
-                    Span::styled("imposter \u{00b7} classic system log", bold),
-                ]),
-                Line::from(Span::styled(
-                    " \u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2591}\u{2591}\u{2591}  73%  analyzing workspace",
-                    green,
-                )),
-                Line::from(Span::styled(
-                    format!(" \u{2713} inspected {file} (194 lines)"),
-                    fg,
-                )),
-                Line::from(Span::styled(
-                    " \u{2713} p99 latency  38 ms \u{00b7} throughput 14.2k req/s",
-                    fg,
-                )),
-                Line::from(Span::styled(
-                    format!(" \u{25b8} {}", jargon::lines(self.cfg.jargon)[0]),
-                    dim,
-                )),
-            ],
-            Style::Claude => {
-                let skin = self.cfg.style.skin();
-                vec![
-                    Line::from(vec![
-                        Span::styled(" \u{256d}\u{2500}\u{2500}\u{2500} ", dim),
-                        Span::styled("\u{273b} ", acc),
-                        Span::styled(skin.title, bold),
-                        Span::styled(" \u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{256e}", dim),
-                    ]),
-                    Line::from(vec![
-                        Span::styled(" \u{2502} ", dim),
-                        Span::styled("\u{2590}\u{259b}\u{2588}\u{2588}\u{2588}\u{259c}\u{258c} ", acc),
-                        Span::styled("Welcome back! ", bold),
-                        Span::styled(effective_model, dim),
-                    ]),
-                    Line::from(vec![
-                        Span::styled(" \u{2502} ", dim),
-                        Span::styled("\u{259d}\u{259c}\u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{259b}\u{2598} ", acc),
-                        Span::styled("~/code/distributed-cluster", dim),
-                    ]),
-                    Line::from(Span::styled(
-                        " \u{2570}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{256f}",
-                        dim,
-                    )),
-                    Line::from(vec![
-                        Span::styled(" \u{276f} ", acc_bold),
-                        Span::styled(prompt, fg),
-                    ]),
-                    Line::from(vec![
-                        Span::styled(" \u{25cf} ", acc),
-                        Span::styled("Read", bold),
-                        Span::styled(format!("({file})"), fg),
-                    ]),
-                    Line::from(Span::styled(
-                        "   \u{23bf}  Read 140 lines (ctrl+o to expand)",
-                        dim,
-                    )),
-                    Line::from(vec![
-                        Span::styled(" \u{25cf} ", acc),
-                        Span::styled("Update", bold),
-                        Span::styled(format!("({file})"), fg),
-                    ]),
-                    Line::from(Span::styled(
-                        "      52 - const MAX_RETRIES: u32 = 3;",
-                        red,
-                    )),
-                    Line::from(Span::styled(
-                        "      52 + const MAX_RETRIES: u32 = 5;",
-                        green,
-                    )),
-                    Line::from(vec![
-                        Span::styled(" \u{273b}", acc),
-                        Span::styled(" Worked for 1m 12s \u{00b7} 3.4k tokens \u{00b7} $0.03", dim),
-                    ]),
-                    Line::from(Span::styled(format!("   {}", skin.footer), dim)),
-                ]
-            }
-            Style::Codex => {
-                let skin = self.cfg.style.skin();
-                vec![
-                    Line::from(vec![
-                        Span::styled(" >_ ", acc_bold),
-                        Span::styled(skin.title, bold),
-                        Span::styled(format!(" \u{00b7} {effective_model}"), dim),
-                    ]),
-                    Line::from(vec![
-                        Span::styled(" \u{203a} ", acc_bold),
-                        Span::styled(prompt, fg),
-                    ]),
-                    Line::from(vec![
-                        Span::styled(" \u{2022} ", acc),
-                        Span::styled("Explored", bold),
-                    ]),
-                    Line::from(Span::styled(
-                        format!("   \u{2514} Read {file} (lines 1\u{2013}140)"),
-                        dim,
-                    )),
-                    Line::from(vec![
-                        Span::styled(" \u{2022} ", acc),
-                        Span::styled("Edited ", bold),
-                        Span::styled(file, fg),
-                        Span::styled(" (+5", green),
-                        Span::styled(" -2)", red),
-                    ]),
-                    Line::from(Span::styled(
-                        "     52 - const MAX_RETRIES: u32 = 3;",
-                        red,
-                    )),
-                    Line::from(Span::styled(
-                        "     52 + const MAX_RETRIES: u32 = 5;",
-                        green,
-                    )),
-                    Line::from(vec![
-                        Span::styled(" \u{2022} ", acc),
-                        Span::styled("Ran ", bold),
-                        Span::styled("cargo test --lib", dim),
-                    ]),
-                    Line::from(Span::styled(
-                        "   \u{2514} test result: ok. 42 passed; 0 failed",
-                        dim,
-                    )),
-                    Line::from(Span::styled(
-                        " \u{2500} Worked for 48s \u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}",
-                        dim,
-                    )),
-                    Line::from(Span::styled(format!("   {}", skin.footer), dim)),
-                ]
-            }
-            Style::Opencode => {
-                let skin = self.cfg.style.skin();
-                let (panel_bg, border_fg) = match self.cfg.theme {
-                    Theme::Dark => (Color::Rgb(26, 27, 38), Color::Rgb(72, 79, 106)),
-                    Theme::Light => (Color::Rgb(230, 233, 239), Color::Rgb(148, 163, 184)),
-                };
-                let p_border = TuiStyle::default().fg(border_fg).bg(panel_bg);
-                let p_acc = TuiStyle::default()
-                    .fg(pal.accent)
-                    .bg(panel_bg)
-                    .add_modifier(Modifier::BOLD);
-                let p_bold = TuiStyle::default()
-                    .fg(pal.fg)
-                    .bg(panel_bg)
-                    .add_modifier(Modifier::BOLD);
-                let p_fg = TuiStyle::default().fg(pal.fg).bg(panel_bg);
-                let p_dim = TuiStyle::default().fg(pal.dim).bg(panel_bg);
-                let p_add = TuiStyle::default().fg(pal.green).bg(panel_bg);
-                let p_del = TuiStyle::default().fg(pal.red).bg(panel_bg);
-                vec![
-                    Line::from(vec![
-                        Span::styled(" \u{2503}  ", p_border),
-                        Span::styled("# distributed-cluster          ", p_bold),
-                        Span::styled("39,413  20% ($0.29) ", p_dim),
-                    ]),
-                    Line::from(vec![
-                        Span::styled(" \u{2503}  ", p_acc),
-                        Span::styled(format!("{prompt:<47}"), p_fg),
-                    ]),
-                    Line::from(vec![
-                        Span::styled(" \u{2503}  ", dim),
-                        Span::styled(
-                            "Thinking: Let me inspect the current retry path first.",
-                            dim,
-                        ),
-                    ]),
-                    Line::from(vec![
-                        Span::styled("   \u{2192} ", acc),
-                        Span::styled("Read ", bold),
-                        Span::styled(format!("{file} [offset=1, limit=140]"), dim),
-                    ]),
-                    Line::from(vec![
-                        Span::styled("   \u{2190} ", acc),
-                        Span::styled("Edit ", bold),
-                        Span::styled(file, fg),
-                        Span::styled(" (+5", green),
-                        Span::styled(" -2)", red),
-                    ]),
-                    Line::from(vec![
-                        Span::styled(" \u{2503}  ", p_border),
-                        Span::styled("  52 - const MAX_RETRIES: u32 = 3;             ", p_del),
-                    ]),
-                    Line::from(vec![
-                        Span::styled(" \u{2503}  ", p_border),
-                        Span::styled("  52 + const MAX_RETRIES: u32 = 5;             ", p_add),
-                    ]),
-                    Line::from(vec![
-                        Span::styled(" \u{2503}  ", p_border),
-                        Span::styled("$ cargo test --lib                             ", p_bold),
-                    ]),
-                    Line::from(vec![
-                        Span::styled(" \u{2503}  ", p_border),
-                        Span::styled("test result: ok. 42 passed; 0 failed           ", p_dim),
-                    ]),
-                    Line::from(vec![
-                        Span::styled("   \u{25a3} Build", acc_bold),
-                        Span::styled(format!(" \u{00b7} {effective_model} \u{00b7} 4.2s"), dim),
-                    ]),
-                    Line::from(vec![
-                        Span::styled(" \u{2b1d}\u{2b1d}\u{2b1d}\u{2b1d}\u{2b1d}\u{2b1d}\u{2b1d}\u{2b1d}", acc),
-                        Span::styled(" esc interrupt   ", dim),
-                        Span::styled(skin.footer, dim),
-                    ]),
-                    Line::from(vec![
-                        Span::styled(" ~/code/distributed-cluster (main)   ", dim),
-                        Span::styled("\u{2022} ", green),
-                        Span::styled("LSP  ", dim),
-                        Span::styled("\u{2022} ", green),
-                        Span::styled("MCP  1.2.14", dim),
-                    ]),
-                ]
-            }
-            Style::Pi => {
-                let skin = self.cfg.style.skin();
-                let (user_bg, tool_bg) = match self.cfg.theme {
-                    Theme::Dark => (Color::Rgb(52, 53, 65), Color::Rgb(40, 50, 40)),
-                    Theme::Light => (Color::Rgb(229, 231, 235), Color::Rgb(222, 238, 222)),
-                };
-                let user_style = TuiStyle::default().fg(pal.fg).bg(user_bg);
-                let tool_title = TuiStyle::default()
-                    .fg(pal.accent)
-                    .bg(tool_bg)
-                    .add_modifier(Modifier::BOLD);
-                let tool_dim = TuiStyle::default().fg(pal.dim).bg(tool_bg);
-                let tool_add = TuiStyle::default().fg(pal.green).bg(tool_bg);
-                let tool_del = TuiStyle::default().fg(pal.red).bg(tool_bg);
-                vec![
-                    Line::from(vec![
-                        Span::styled("   \u{2580}\u{2588}\u{2580}  ", acc_bold),
-                        Span::styled(skin.title, bold),
-                        Span::styled("  \u{00b7}  https://pi.dev", dim),
-                    ]),
-                    Line::from(Span::styled(
-                        "   escape          to interrupt     ctrl+o  to expand tool output",
-                        dim,
-                    )),
-                    Line::from(Span::styled(format!("   {prompt:<48}"), user_style)),
-                    Line::from(Span::styled("   Thinking... (ctrl+t to expand)", dim)),
-                    Line::from(Span::styled(
-                        format!(
-                            "   read ~/code/distributed-cluster/{file}:1-140     "
-                        ),
-                        tool_title,
-                    )),
-                    Line::from(Span::styled(
-                        "   ... (140 lines, ctrl+o to expand)                ",
-                        tool_dim,
-                    )),
-                    Line::from(Span::styled(
-                        format!(
-                            "   edit ~/code/distributed-cluster/{file} (+5 -2)   "
-                        ),
-                        tool_title,
-                    )),
-                    Line::from(Span::styled(
-                        "   -52   const MAX_RETRIES: u32 = 3;                ",
-                        tool_del,
-                    )),
-                    Line::from(Span::styled(
-                        "   +52   const MAX_RETRIES: u32 = 5;                ",
-                        tool_add,
-                    )),
-                    Line::from(Span::styled(
-                        " \u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}",
-                        acc,
-                    )),
-                    Line::from(Span::styled(" ~/code/distributed-cluster (main)", dim)),
-                    Line::from(Span::styled(format!(" {}", skin.footer), dim)),
-                ]
-            }
-            Style::Antigravity => {
-                let skin = self.cfg.style.skin();
-                vec![
-                    Line::from(Span::styled(
-                        "   \u{00b7}\u{00b7}\u{00b7}\u{00b7}  \u{00b7}\u{00b7}\u{00b7}\u{00b7}\u{00b7}\u{00b7}  \u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}",
-                        acc,
-                    )),
-                    Line::from(vec![
-                        Span::styled("   Welcome to the Antigravity CLI. ", bold),
-                        Span::styled(effective_model, acc),
-                    ]),
-                    Line::from(vec![
-                        Span::styled(" \u{276f} ", acc_bold),
-                        Span::styled(prompt, fg),
-                    ]),
-                    Line::from(vec![
-                        Span::styled(" \u{25cb} ", acc),
-                        Span::styled("Read", bold),
-                        Span::styled(format!("({file}:1-140)"), fg),
-                    ]),
-                    Line::from(Span::styled(
-                        "   \u{23bf}  Read 140 lines (ctrl+o to expand)",
-                        dim,
-                    )),
-                    Line::from(vec![
-                        Span::styled(" \u{25cb} ", acc),
-                        Span::styled("Edit", bold),
-                        Span::styled(format!("({file})"), fg),
-                    ]),
-                    Line::from(vec![
-                        Span::styled(format!("   \u{23bf}  Updated {file} ("), dim),
-                        Span::styled("+5", green),
-                        Span::styled(" ", dim),
-                        Span::styled("-2", red),
-                        Span::styled(")", dim),
-                    ]),
-                    Line::from(Span::styled(
-                        "      52 - const MAX_RETRIES: u32 = 3;",
-                        red,
-                    )),
-                    Line::from(Span::styled(
-                        "      52 + const MAX_RETRIES: u32 = 5;",
-                        green,
-                    )),
-                    Line::from(vec![
-                        Span::styled("   READY", green),
-                        Span::styled(" \u{2502} ", dim),
-                        Span::styled(effective_model, acc),
-                        Span::styled(" \u{2502} Ctx [\u{2588}\u{2588}\u{2591}\u{2591}\u{2591}\u{2591}\u{2591}\u{2591}\u{2591}\u{2591}] 18%", dim),
-                    ]),
-                    Line::from(Span::styled(format!("   {}", skin.footer), dim)),
-                ]
-            }
-            Style::Hollywood => {
-                let skin = self.cfg.style.skin();
-                vec![
-                    Line::from(Span::styled("  :: HOLLYWOOD CYBER WARFARE TERMINAL ::", acc_bold)),
-                    Line::from(vec![
-                        Span::styled("  TARGET: ", dim),
-                        Span::styled("PENTAGON_PRIMARY_GRID", TuiStyle::default().fg(Color::Yellow)),
-                        Span::styled(" \u{00b7} ", dim),
-                        Span::styled(effective_model, acc),
-                    ]),
-                    Line::from(Span::styled("  0x7FFF94A0  48 89 E5 48 83 EC 20 E8 |H..H.. .|", acc)),
-                    Line::from(Span::styled("  0x7FFF94B0  B8 00 00 00 00 48 89 EC |.....H..|", acc)),
-                    Line::from(Span::styled("  [████████████████████░░░░░░░░░░] 68% OVERRIDING KERNEL", acc)),
-                    Line::from(Span::styled("  \u{2554}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2557}", acc)),
-                    Line::from(Span::styled("  \u{2551}           [ ACCESS GRANTED \u{00b7} ROOT SHELL ACQUIRED ]           \u{2551}", acc_bold)),
-                    Line::from(Span::styled("  \u{255a}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{255d}", acc)),
-                    Line::from(Span::styled(format!("  {}", skin.footer), dim)),
-                ]
-            }
+        let mut prompt_buf = String::new();
+        content::expand_template(pack.prompt_templates[0], pack.topics[0], &mut prompt_buf);
+
+        let state = crate::style::SessionState {
+            model: effective_model,
+            project: pack.project,
+            tokens: 2840,
+            context_pct: 18,
+            elapsed_secs: 24,
+            phase: crate::style::TurnPhase::Idle,
+            composer_text: "",
+            spinner_line: "",
         };
 
-        if self.cfg.complexity != Complexity::Low && self.cfg.style != Style::Classic {
-            lines.push(Line::from(""));
-            match self.cfg.style {
-                Style::Antigravity => {
-                    lines.push(Line::from(vec![
-                        Span::styled(" \u{25cb} ", acc),
-                        Span::styled("Subagents", bold),
-                        Span::styled("(3 active \u{00b7} /agents)", fg),
-                    ]));
-                    lines.push(Line::from(vec![
-                        Span::styled("   \u{23bf}  ", dim),
-                        Span::styled("\u{2713} ", green),
-                        Span::styled("[research] ", acc),
-                        Span::styled("Read the current retry path", dim),
-                    ]));
-                    lines.push(Line::from(vec![
-                        Span::styled("      ", dim),
-                        Span::styled("\u{27f3} ", acc),
-                        Span::styled("[verify]   ", acc),
-                        Span::styled("Cover the 503 path with a test", fg),
-                    ]));
-                }
-                Style::Codex => {
-                    lines.push(Line::from(vec![
-                        Span::styled(" \u{2022} ", acc),
-                        Span::styled("Updated Plan", bold),
-                    ]));
-                    lines.push(Line::from(vec![
-                        Span::styled("   \u{2514} ", dim),
-                        Span::styled("\u{2714} ", green),
-                        Span::styled("Read the current retry path", dim),
-                    ]));
-                }
-                Style::Opencode => {
-                    lines.push(Line::from(vec![
-                        Span::styled(" \u{2503}  ", dim),
-                        Span::styled("# Todo  ", bold),
-                        Span::styled("[\u{2713}] Read retry path  ", dim),
-                        Span::styled("[\u{2022}] Cover 503 test", fg),
-                    ]));
-                }
-                _ => {
-                    lines.push(Line::from(vec![
-                        Span::styled("   \u{2612} ", green),
-                        Span::styled("Read the current retry path  ", dim),
-                        Span::styled("\u{2610} ", dim),
-                        Span::styled("Cover 503 test", fg),
-                    ]));
-                }
+        let mut ui = crate::ansi::Ui::new_capture(inner_w, self.cfg.theme);
+        let mut rng = crate::rng::Rng::new(Some(42));
+        renderer.boot(&mut ui, &state, &self.cfg, &mut rng);
+        if renderer.supports_dock() {
+            renderer.prompt(&mut ui, &state, &prompt_buf);
+            renderer.intent(&mut ui, content::INTENTS[0]);
+            let (diff, _summary) = pack.changes[0];
+            let adds = diff.iter().filter(|l| l.starts_with('+')).count();
+            let rems = diff.iter().filter(|l| l.starts_with('-')).count();
+            renderer.update(&mut ui, &state, pack.files[0], adds, rems);
+            renderer.patch(&mut ui, diff, 42);
+            let (cmd, out) = pack.bash_runs[0];
+            renderer.bash(&mut ui, cmd, out);
+            let mut dock_rows = Vec::new();
+            renderer.render_dock(&ui, &state, &mut dock_rows);
+            ui.blank();
+            for row in dock_rows {
+                ui.parts(&[("", &row)]);
             }
+        } else {
+            ui.parts(&[(
+                crate::ansi::DIM,
+                &format!("  domain: {}", self.cfg.dev_type.as_str()),
+            )]);
+            ui.parts(&[(
+                crate::ansi::DIM,
+                &format!("  speed:  {}x", self.cfg.speed.format()),
+            )]);
         }
 
-        if self.cfg.alerts {
-            lines.push(Line::from(vec![
-                Span::styled("   ! ", red),
-                Span::styled(
-                    "error: this `if` has identical blocks (auto-fixing\u{2026})",
-                    red,
-                ),
-            ]));
-        }
+        let captured = ui.into_captured_lines();
+        let preview_lines: Vec<Line> = captured
+            .into_iter()
+            .map(|raw| ansi_to_line(&raw, pal.fg))
+            .collect();
 
         let block = Block::default()
             .borders(Borders::ALL)
@@ -1376,8 +1070,9 @@ impl App {
             .style(TuiStyle::default().bg(pal.bg).fg(pal.fg))
             .title(Span::styled(
                 format!(
-                    " Live Preview ({} \u{00b7} {}) ",
+                    " Live Preview ({} \u{00b7} {} \u{00b7} {}) ",
                     self.cfg.style.as_str(),
+                    self.cfg.dev_type.as_str(),
                     self.cfg.theme.as_str()
                 ),
                 TuiStyle::default()
@@ -1385,7 +1080,7 @@ impl App {
                     .add_modifier(Modifier::BOLD),
             ));
         f.render_widget(
-            Paragraph::new(lines)
+            Paragraph::new(preview_lines)
                 .block(block)
                 .wrap(Wrap { trim: false }),
             area,
@@ -1547,4 +1242,75 @@ pub fn run(cfg: Config) -> Option<Config> {
     );
     let _ = terminal.show_cursor();
     result
+}
+
+/// Converts a single ANSI SGR-styled string into a `ratatui::text::Line`.
+fn ansi_to_line(s: &str, default_fg: Color) -> Line<'static> {
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    let mut cur_style = TuiStyle::default().fg(default_fg);
+    let mut text = String::new();
+    let bytes = s.as_bytes();
+    let mut i = 0;
+
+    while i < bytes.len() {
+        if bytes[i] == 0x1b && i + 1 < bytes.len() && bytes[i + 1] == b'[' {
+            if !text.is_empty() {
+                spans.push(Span::styled(std::mem::take(&mut text), cur_style));
+            }
+            i += 2;
+            let start = i;
+            while i < bytes.len() && !(0x40..=0x7e).contains(&bytes[i]) {
+                i += 1;
+            }
+            if i < bytes.len() && bytes[i] == b'm' {
+                let params = &s[start..i];
+                apply_sgr(params, &mut cur_style, default_fg);
+            }
+            if i < bytes.len() {
+                i += 1;
+            }
+            continue;
+        }
+        let ch = s[i..].chars().next().unwrap();
+        text.push(ch);
+        i += ch.len_utf8();
+    }
+
+    if !text.is_empty() {
+        spans.push(Span::styled(text, cur_style));
+    }
+    Line::from(spans)
+}
+
+fn apply_sgr(params: &str, style: &mut TuiStyle, default_fg: Color) {
+    let nums: Vec<u8> = params
+        .split(';')
+        .filter_map(|p| p.parse::<u8>().ok())
+        .collect();
+    if nums.is_empty() {
+        *style = TuiStyle::default().fg(default_fg);
+        return;
+    }
+    let mut idx = 0;
+    while idx < nums.len() {
+        match nums[idx] {
+            0 => *style = TuiStyle::default().fg(default_fg),
+            1 => *style = style.add_modifier(Modifier::BOLD),
+            2 => *style = style.add_modifier(Modifier::DIM),
+            31 => *style = style.fg(Color::Red),
+            32 => *style = style.fg(Color::Green),
+            33 => *style = style.fg(Color::Yellow),
+            90 => *style = style.fg(Color::DarkGray),
+            38 if idx + 4 < nums.len() && nums[idx + 1] == 2 => {
+                *style = style.fg(Color::Rgb(nums[idx + 2], nums[idx + 3], nums[idx + 4]));
+                idx += 4;
+            }
+            48 if idx + 4 < nums.len() && nums[idx + 1] == 2 => {
+                *style = style.bg(Color::Rgb(nums[idx + 2], nums[idx + 3], nums[idx + 4]));
+                idx += 4;
+            }
+            _ => {}
+        }
+        idx += 1;
+    }
 }

@@ -27,7 +27,7 @@ impl Default for Config {
             complexity: Complexity::Medium,
             duration: 0,
             alerts: false,
-            speed: Speed::Normal,
+            speed: Speed::default(),
             model: None,
         }
     }
@@ -128,10 +128,160 @@ impl Config {
             self.complexity.as_str(),
             self.duration,
             self.alerts,
-            self.speed.as_str(),
+            self.speed.format(),
             model_line,
         );
         fs::write(&path, body)?;
         Ok(path)
+    }
+
+    /// Reads the active default model from the local CLI's own config file when
+    /// installed (`~/.codex/config.toml`, `~/.pi/agent/settings.json`, etc.).
+    pub fn detect_default_model(style: Style) -> Option<String> {
+        let home = home_dir()?;
+        match style {
+            Style::Codex => {
+                let text = fs::read_to_string(home.join(".codex").join("config.toml")).ok()?;
+                extract_toml_string(&text, "model")
+            }
+            Style::Pi => {
+                let text = fs::read_to_string(home.join(".pi").join("agent").join("settings.json"))
+                    .ok()?;
+                extract_json_string(&text, "defaultModel")
+            }
+            Style::Claude => {
+                let text = fs::read_to_string(home.join(".claude").join("settings.json")).ok()?;
+                extract_json_string(&text, "model")
+            }
+            Style::Antigravity => {
+                let text = fs::read_to_string(home.join(".gemini").join("settings.json")).ok()?;
+                extract_json_string(&text, "model")
+            }
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
+    fn parse_str(text: &str) -> Self {
+        let mut cfg = Config::default();
+        for line in text.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
+            };
+            let key = key.trim();
+            let value = value.trim().trim_matches('"');
+            match key {
+                "mode" | "style" => cfg.style = Style::parse(value).unwrap_or(cfg.style),
+                "theme" => cfg.theme = Theme::parse(value).unwrap_or(cfg.theme),
+                "dev_type" => cfg.dev_type = DevelopmentType::parse(value).unwrap_or(cfg.dev_type),
+                "jargon" => cfg.jargon = JargonLevel::parse(value).unwrap_or(cfg.jargon),
+                "complexity" => cfg.complexity = Complexity::parse(value).unwrap_or(cfg.complexity),
+                "duration" => {
+                    cfg.duration = value
+                        .parse::<u64>()
+                        .map(|n| n.min(crate::cli::MAX_MINUTES))
+                        .unwrap_or(cfg.duration);
+                }
+                "alerts" => cfg.alerts = value == "true",
+                "speed" => cfg.speed = Speed::parse(value).unwrap_or(cfg.speed),
+                "model" => {
+                    let m = value.trim();
+                    if !m.is_empty() {
+                        cfg.model = Some(m.to_string());
+                    }
+                }
+                _ => {}
+            }
+        }
+        cfg
+    }
+}
+
+fn home_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+}
+
+fn extract_toml_string(text: &str, key: &str) -> Option<String> {
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let (k, v) = line.split_once('=')?;
+        if k.trim() != key {
+            continue;
+        }
+        let v = v.trim();
+        if !(v.starts_with('"') && v.ends_with('"') && v.len() >= 2) {
+            continue;
+        }
+        let inner = v[1..v.len() - 1].trim();
+        if !inner.is_empty() {
+            return Some(inner.to_string());
+        }
+    }
+    None
+}
+
+fn extract_json_string(text: &str, key: &str) -> Option<String> {
+    let needle = format!("\"{key}\"");
+    let idx = text.find(&needle)?;
+    let after_key = text[idx + needle.len()..].trim_start();
+    let after_colon = after_key.strip_prefix(':')?.trim_start();
+    let rest = after_colon.strip_prefix('"')?;
+    let end = rest.find('"')?;
+    let val = rest[..end].trim();
+    if val.is_empty() {
+        None
+    } else {
+        Some(val.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn config_parses_numeric_and_legacy_speeds() {
+        let num = Config::parse_str("style = codex\ndev_type = data-science\nspeed = 1.5\n");
+        assert_eq!(num.style, Style::Codex);
+        assert_eq!(num.dev_type, DevelopmentType::DataScience);
+        assert_eq!(num.speed, Speed::from_tenths(15));
+
+        let legacy = Config::parse_str("speed = \"slow\"\n");
+        assert_eq!(legacy.speed, Speed::from_tenths(5));
+        assert_eq!(
+            Config::parse_str("speed = turbo\n").speed,
+            Speed::from_tenths(40)
+        );
+    }
+
+    #[test]
+    fn extract_toml_string_handles_comments_and_empty() {
+        let toml = "# model = \"ignored\"\nmodel = \"gpt-6.1-sol\"\n";
+        assert_eq!(
+            extract_toml_string(toml, "model").as_deref(),
+            Some("gpt-6.1-sol")
+        );
+        assert_eq!(extract_toml_string("model = \"   \"\n", "model"), None);
+    }
+
+    #[test]
+    fn extract_json_string_handles_whitespace_and_non_strings() {
+        let json = "{\n  \"defaultModel\": \"claude-sonnet-5-5\",\n  \"count\": 3\n}";
+        assert_eq!(
+            extract_json_string(json, "defaultModel").as_deref(),
+            Some("claude-sonnet-5-5")
+        );
+        assert_eq!(extract_json_string("{\"model\": \"  \"}", "model"), None);
+        assert_eq!(extract_json_string("{\"model\": 123}", "model"), None);
     }
 }

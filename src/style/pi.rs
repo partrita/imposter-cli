@@ -16,8 +16,12 @@
 //! - `CustomEditor` + `FooterComponent` (`footer.ts`): accent editor rule +
 //!   `~/path (branch)` + `↑in ↓out Rcache Wcache $cost ctx% (auto)  (provider) model • thinking`.
 
-use super::{ended_note, split_at_chars, Renderer, Skin};
+use super::{
+    dock_composer_display, dock_split_line, ended_note, split_at_chars, Renderer, SessionState,
+    Skin, SpinnerSpec, BRAILLE_FRAMES,
+};
 use crate::ansi::{self, SpinnerKind, Ui};
+use crate::content::AlertFixture;
 
 pub struct Pi;
 
@@ -26,7 +30,7 @@ pub static PI: Pi = Pi;
 pub static SKIN: Skin = Skin {
     id: "pi",
     title: "pi v0.67.68",
-    model: "(anthropic) claude-sonnet-4-5 \u{2022} high",
+    model: "(anthropic) claude-sonnet-5-5 \u{2022} high",
     accent: "\x1b[38;2;138;190;183m",
     rgb: (138, 190, 183),
     rgb_light: (20, 118, 110),
@@ -69,7 +73,14 @@ impl Renderer for Pi {
         SpinnerKind::Pi
     }
 
-    fn welcome(&self, ui: &mut Ui) {
+    fn spinner_spec(&self) -> SpinnerSpec {
+        SpinnerSpec {
+            frames: BRAILLE_FRAMES,
+            lead: "  ",
+        }
+    }
+
+    fn welcome(&self, ui: &mut Ui, state: &SessionState) {
         let skin = self.skin();
         ui.blank();
         ui.parts(&[
@@ -88,63 +99,62 @@ impl Renderer for Pi {
         ui.parts(&[(ansi::DIM, "  [context]")]);
         ui.parts(&[(
             ansi::DIM,
-            &format!("    ~/code/{}/AGENTS.md", crate::content::PROJECT),
+            &format!("    ~/code/{}/AGENTS.md", state.project),
         )]);
         ui.blank();
     }
 
-    fn prompt(&self, ui: &mut Ui, text: &str) {
-        let w = ui.width;
+    fn prompt(&self, ui: &mut Ui, _state: &SessionState, text: &str) {
+        let w = ui.width.saturating_sub(1);
         let inner = w.saturating_sub(4);
         ui.blank();
         box_blank(ui, ansi::PI_USER_BG);
         for line in ansi::wrap(text, inner) {
             let used = 2 + line.chars().count();
             let pad = " ".repeat(w.saturating_sub(used));
-            ui.type_on_bg(ansi::PI_USER_BG, "  ", &line, &pad, 7);
+            ui.type_on_bg(ansi::PI_USER_BG, "  ", &line, &pad, 22);
         }
         box_blank(ui, ansi::PI_USER_BG);
         ui.blank();
     }
 
-    fn assistant(&self, ui: &mut Ui, text: &str) {
+    fn assistant_block(&self, ui: &mut Ui, text: &str) {
         ui.parts(&[(ansi::DIM, "  Thinking... (ctrl+t to expand)")]);
         ui.blank();
         for line in ansi::wrap(text, ui.width.saturating_sub(4)) {
-            ui.write_raw("  ");
-            ui.type_text(&line, 3);
-            ui.nl();
+            if ui.dock_active() {
+                ui.parts(&[("", "  "), ("", &line)]);
+                ui.pause(110);
+            } else {
+                ui.write_raw("  ");
+                ui.type_text(&line, 14);
+                ui.nl();
+            }
         }
         ui.blank();
     }
 
-    fn search(&self, ui: &mut Ui, query: &str, found: &str) {
-        let title = format!("find \"*{query}*\" in src/");
+    fn search(&self, ui: &mut Ui, root: &str, query: &str, found: &str) {
+        let title = format!("find \"*{query}*\" in {root}/");
         let detail = format!("... ({found}, ctrl+o to expand)");
         tool_box(ui, &title, &[&detail], false);
     }
 
-    fn grep(&self, ui: &mut Ui, query: &str, found: &str) {
-        let title = format!("grep \"{query}\" in src/");
+    fn grep(&self, ui: &mut Ui, root: &str, query: &str, found: &str) {
+        let title = format!("grep \"{query}\" in {root}/");
         let detail = format!("... ({found}, ctrl+o to expand)");
         tool_box(ui, &title, &[&detail], false);
     }
 
-    fn read(&self, ui: &mut Ui, file: &str, start: u64, len: u64) {
+    fn read(&self, ui: &mut Ui, state: &SessionState, file: &str, start: u64, len: u64) {
         let end = start + len;
-        let title = format!(
-            "read ~/code/{}/{file}:{start}-{end}",
-            crate::content::PROJECT
-        );
+        let title = format!("read ~/code/{}/{file}:{start}-{end}", state.project);
         let detail = format!("... ({len} lines, ctrl+o to expand)");
         tool_box(ui, &title, &[&detail], false);
     }
 
-    fn update(&self, ui: &mut Ui, file: &str, adds: usize, rems: usize) {
-        let title = format!(
-            "edit ~/code/{}/{file} (+{adds} -{rems})",
-            crate::content::PROJECT
-        );
+    fn update(&self, ui: &mut Ui, state: &SessionState, file: &str, adds: usize, rems: usize) {
+        let title = format!("edit ~/code/{}/{file} (+{adds} -{rems})", state.project);
         box_blank(ui, ansi::PI_TOOL_OK_BG);
         box_line(ui, ansi::PI_TOOL_OK_TITLE, ansi::PI_TOOL_OK_BG, &title);
         box_blank(ui, ansi::PI_TOOL_OK_BG);
@@ -174,17 +184,17 @@ impl Renderer for Pi {
                     new += 1;
                 }
             }
-            ui.pause(16);
+            ui.pause(35);
         }
         box_blank(ui, ansi::PI_TOOL_OK_BG);
         ui.blank();
     }
 
-    fn edit(&self, ui: &mut Ui, file: &str, note: &str) {
+    fn edit(&self, ui: &mut Ui, state: &SessionState, file: &str, note: &str) {
         let title = if note.is_empty() {
-            format!("edit ~/code/{}/{file}", crate::content::PROJECT)
+            format!("edit ~/code/{}/{file}", state.project)
         } else {
-            format!("edit ~/code/{}/{file} ({note})", crate::content::PROJECT)
+            format!("edit ~/code/{}/{file} ({note})", state.project)
         };
         box_blank(ui, ansi::PI_TOOL_OK_BG);
         box_line(ui, ansi::PI_TOOL_OK_TITLE, ansi::PI_TOOL_OK_BG, &title);
@@ -210,14 +220,13 @@ impl Renderer for Pi {
         box_line(ui, ansi::PI_TOOL_OK_DIM, ansi::PI_TOOL_OK_BG, text);
     }
 
-    fn alert(&self, ui: &mut Ui, rng: &mut crate::rng::Rng) {
-        let cmd = "$ cargo clippy --all-targets -- -D warnings";
-        tool_box(ui, cmd, crate::content::LINT_ERROR, true);
+    fn alert(&self, ui: &mut Ui, state: &SessionState, fixture: &AlertFixture) {
+        let cmd = format!("$ {}", fixture.cmd);
+        tool_box(ui, &cmd, fixture.error_lines, true);
         ui.pause(420);
-        self.edit(ui, "src/api/handlers.rs", "Removed duplicated branch");
-        self.patch(ui, crate::content::LINT_FIX, 54);
-        tool_box(ui, cmd, &["0 warnings, 0 errors"], false);
-        let _ = rng;
+        self.edit(ui, state, fixture.file, fixture.edit_note);
+        self.patch(ui, fixture.fix_diff, fixture.fix_line);
+        tool_box(ui, &cmd, &[fixture.ok_out], false);
     }
 
     fn todo(&self, ui: &mut Ui, items: &[&str]) {
@@ -239,41 +248,76 @@ impl Renderer for Pi {
         ui.blank();
     }
 
-    fn footer(&self, ui: &mut Ui, _secs: u64, tokens: u32) {
+    fn footer(&self, ui: &mut Ui, state: &SessionState) {
+        if ui.dock_active() {
+            return;
+        }
         let skin = self.skin();
-        let inp = tokens;
-        let out = tokens / 5 + 120;
-        let read = tokens * 2 + 1_400;
-        let written = tokens / 3 + 260;
-        let cost = tokens as f64 * 0.000009 + 0.02;
-        let pct = (tokens as f64 / 2000.0).clamp(4.2, 84.0);
-        let rule = "\u{2500}".repeat(ui.width);
+        let inp = state.tokens;
+        let out = state.tokens / 5 + 120;
+        let read = state.tokens * 2 + 1_400;
+        let written = state.tokens / 3 + 260;
+        let cost = state.tokens as f64 * 0.000009 + 0.02;
+        let rule = "\u{2500}".repeat(ui.width.saturating_sub(1));
         ui.parts(&[(skin.accent, &rule)]);
-        ui.parts(&[(
-            ansi::DIM,
-            &format!("~/code/{} (main)", crate::content::PROJECT),
-        )]);
+        ui.parts(&[(ansi::DIM, &format!("~/code/{} (main)", state.project))]);
         let left = format!(
-            "\u{2191}{} \u{2193}{} R{} W{} ${cost:.3} {pct:.1}%/200k (auto)",
+            "\u{2191}{} \u{2193}{} R{} W{} ${cost:.3} {}%/200k (auto)",
             short(inp),
             short(out),
             short(read),
-            short(written)
+            short(written),
+            state.context_pct
         );
-        let right = if ui.width >= left.chars().count() + skin.model.chars().count() + 4 {
-            skin.model
-        } else {
-            ""
-        };
-        let pad = ui
-            .width
-            .saturating_sub(left.chars().count() + right.chars().count())
-            .max(1);
         ui.parts(&[
             (ansi::DIM, &left),
-            (ansi::GRAY, &" ".repeat(pad)),
-            (ansi::DIM, right),
+            (ansi::DIM, "  "),
+            (ansi::DIM, state.model),
         ]);
+    }
+
+    fn render_dock(&self, ui: &Ui, state: &SessionState, out: &mut Vec<String>) {
+        out.clear();
+        let skin = self.skin();
+        let w = ui.width.saturating_sub(1).max(20);
+        let mut buf = String::with_capacity(w + 32);
+
+        if !state.spinner_line.is_empty() {
+            ui.format_parts(&[(skin.accent, state.spinner_line)], &mut buf);
+            out.push(buf.clone());
+        }
+
+        let rule = "\u{2500}".repeat(w);
+        ui.format_parts(&[(skin.accent, &rule)], &mut buf);
+        out.push(buf.clone());
+
+        let (c_style, c_body) = dock_composer_display(
+            state,
+            w.saturating_sub(2),
+            "Type a message, / for commands, ! for bash",
+        );
+        ui.format_parts(&[(c_style, " "), (c_style, &c_body)], &mut buf);
+        out.push(buf.clone());
+
+        let cwd = format!("~/code/{} (main)", state.project);
+        ui.format_parts(&[(ansi::DIM, &cwd)], &mut buf);
+        out.push(buf.clone());
+
+        let inp = state.tokens;
+        let out_tok = state.tokens / 5 + 120;
+        let read = state.tokens * 2 + 1_400;
+        let written = state.tokens / 3 + 260;
+        let cost = state.tokens as f64 * 0.000009 + 0.02;
+        let left = format!(
+            "\u{2191}{} \u{2193}{} R{} W{} ${cost:.3} {}%/200k (auto)",
+            short(inp),
+            short(out_tok),
+            short(read),
+            short(written),
+            state.context_pct
+        );
+        dock_split_line(ui, w, ansi::DIM, &left, ansi::DIM, state.model, &mut buf);
+        out.push(buf);
     }
 
     fn hints(&self) -> bool {
@@ -286,7 +330,7 @@ impl Renderer for Pi {
 }
 
 fn box_blank(ui: &mut Ui, bg: &'static str) {
-    let spaces = " ".repeat(ui.width);
+    let spaces = " ".repeat(ui.width.saturating_sub(1));
     ui.parts(&[(bg, &spaces)]);
 }
 
