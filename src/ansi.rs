@@ -103,6 +103,7 @@ pub fn enable_ansi() {}
 
 /// Returns true only for a standalone Escape keypress (`[0x1b]`), ignoring
 /// multi-byte CSI/SS3 sequences (arrow keys, focus events, mouse reports).
+#[allow(dead_code)]
 pub fn is_standalone_esc(bytes: &[u8]) -> bool {
     bytes.len() == 1 && bytes[0] == 0x1b
 }
